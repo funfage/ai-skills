@@ -5,4 +5,5 @@
 | hx-code-review | 1.0.0 | hx-code-review/v1.0.0 | 2026-12-08 | 首版：分支对比、规则检查、Markdown/HTML/Excel 输出 |
 | hx-code-review | 1.0.1 | hx-code-review/v1.0.1 | 2026-12-08 | 适配平台只识别 SKILL.md，移除 skill.yaml |
 | hx-code-review | 1.0.2 | hx-code-review/v1.0.2 | 2026-12-08 | 用 mall 校准规则，新增循环写库/事务/幂等检查 |
+| hx-code-review | 1.0.3 | hx-code-review/v1.0.3 | 2026-12-08 | git blame 自动判定本次引入/历史遗留，三种报告统一标记 |
 | hx-impact-analysis | 0.1.0 | hx-impact-analysis/v0.1.0 | 2026-12-08 | 首版：变更符号提取、反向调用方检索、影响清单与回归范围；已完成 mall 校准 |

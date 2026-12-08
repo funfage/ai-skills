@@ -1,7 +1,7 @@
 ---
 name: hx-code-review
 description: 基于 git diff 的 Java/Spring/MyBatis 代码评审，输出 Markdown、Excel、HTML。
-version: 1.0.2
+version: 1.0.3
 schema_version: "1.0"
 template_version: 1.0.0
 runtime: python3
@@ -118,7 +118,8 @@ python3 scripts/review.py \
 
 - 以“文件 + 行号 + 类别 + 问题”去重；
 - 同一问题同时被规则和 AI 命中时，保留证据更完整的一条；
-- 只报本次变更引入的问题；历史遗留问题标记 `introduced_by_change=false`；
+- 所有问题都保留在清单中；是否本次引入由 `git blame` 按行自动判定：行所属提交在 merge-base 及更早为历史遗留，在 merge-base..head 之间为本次引入；
+- 无法定位引入提交时沿用评审结果中的标记，并在报告“说明”中提示；
 - 无法确认的内容进入 `uncovered`，不进入正式问题清单。
 
 ### 6. 输出
@@ -139,6 +140,7 @@ review-output/
 ### Markdown
 
 - 结论、范围、统计、问题清单、重点问题、影响面、未覆盖、附录；
+- 问题清单包含「引入」列，区分本次引入与历史遗留；
 - 问题位置使用 `文件:行号`；
 - 长证据放在重点问题，表格保持可读。
 
@@ -160,7 +162,7 @@ review-output/
 
 - **不自动改代码**：只给建议和证据，修改由人决定；
 - **不虚构证据**：行号必须能在 head 版本定位，代码片段必须能匹配；
-- **不把历史问题算到本次变更**：必须标记是否本次引入；
+- **不把历史问题算到本次变更**：用 git blame 标记“本次引入 / 历史遗留”，历史问题保留但不冒充本次引入；
 - **不夸大影响面**：区分“已确认影响”和“疑似影响”；
 - **不替代测试**：没有编译、单测、静态扫描时，标记“未验证”。
 
@@ -190,6 +192,6 @@ python3 scripts/review.py \
 
 ## 版本
 
-- skill：1.0.2
+- skill：1.0.3
 - schema：1.0
 - 模板：1.0.0

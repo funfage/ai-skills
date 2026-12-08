@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import re
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -11,7 +12,7 @@ from typing import Any, Iterable
 
 import yaml
 
-SKILL_VERSION = "1.0.2"
+SKILL_VERSION = "1.0.3"
 TEMPLATE_VERSION = "1.0.0"
 SCHEMA_VERSION = "1.0"
 
@@ -90,6 +91,84 @@ def git_ok(repo: Path) -> bool:
         return run_git(repo, ["rev-parse", "--is-inside-work-tree"]) == "true"
     except Exception:
         return False
+
+
+BLAME_HEADER_RE = re.compile(r"^\^?([0-9a-f]{40}) \d+ (\d+)(?: \d+)?$")
+
+
+def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "merge-base", "--is-ancestor", ancestor, descendant],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    return proc.returncode == 0
+
+
+def _blame_line_commits(repo: Path, revision: str, file: str) -> dict[int, str]:
+    """返回文件每个行号最后一次修改它的提交。"""
+    out = run_git(repo, ["blame", "--line-porcelain", revision, "--", file], check=False)
+    mapping: dict[int, str] = {}
+    for raw in out.splitlines():
+        match = BLAME_HEADER_RE.match(raw)
+        if match:
+            mapping[int(match.group(2))] = match.group(1)
+    return mapping
+
+
+def resolve_introduced_by_blame(
+    repo: Path,
+    head_commit: str,
+    merge_base_commit: str,
+    findings: list[dict],
+) -> dict[str, int]:
+    """按问题所在行最后一次修改的提交，判定本次引入或历史遗留。
+
+    提交在 merge-base 及更早 → 历史遗留；在 merge-base..head 之间 → 本次引入。
+    无法定位（行号越界、文件缺失、浅克隆缺提交）时保留原标记并记入 unresolved。
+    """
+    stats = {"resolved": 0, "introduced": 0, "historical": 0, "unresolved": 0}
+    by_file: dict[str, list[dict]] = {}
+    for finding in findings:
+        file = str(finding.get("file") or "")
+        line = finding.get("line")
+        if file and isinstance(line, int) and line > 0:
+            by_file.setdefault(file, []).append(finding)
+
+    verdict_cache: dict[str, str] = {}
+    for file, items in by_file.items():
+        mapping = _blame_line_commits(repo, head_commit, file)
+        for item in items:
+            commit = mapping.get(int(item["line"]))
+            if not commit:
+                item["introduced_source"] = "unresolved"
+                stats["unresolved"] += 1
+                continue
+
+            verdict = verdict_cache.get(commit)
+            if verdict is None:
+                if commit == merge_base_commit or _is_ancestor(repo, commit, merge_base_commit):
+                    verdict = "historical"
+                elif _is_ancestor(repo, commit, head_commit):
+                    verdict = "introduced"
+                else:
+                    verdict = "unknown"
+                verdict_cache[commit] = verdict
+
+            if verdict == "unknown":
+                item["introduced_source"] = "unresolved"
+                stats["unresolved"] += 1
+                continue
+
+            item["introduced_by_change"] = verdict == "introduced"
+            item["blame_commit"] = commit[:8]
+            item["introduced_source"] = "blame"
+            stats[verdict] += 1
+            stats["resolved"] += 1
+
+    return stats
 
 
 def resolve_commit(repo: Path, ref: str) -> str:
@@ -325,6 +404,7 @@ def compute_summary(findings: list[dict[str, Any]], strict: bool = False) -> dic
         if f.get("confidence") == "low" or "待确认" in f.get("status", "")
     )
     confirmed = len(findings) - pending
+    historical = sum(1 for f in findings if f.get("introduced_by_change") is False)
 
     if high:
         conclusion = "阻断" if strict else "建议修改"
@@ -343,6 +423,8 @@ def compute_summary(findings: list[dict[str, Any]], strict: bool = False) -> dic
         "low": low,
         "confirmed": confirmed,
         "pending": pending,
+        "historical": historical,
+        "introduced": len(findings) - historical,
         "adopted": sum(1 for f in findings if f.get("status") in {"采纳", "已采纳"}),
         "rejected": sum(1 for f in findings if f.get("status") in {"不采纳", "已拒绝"}),
     }

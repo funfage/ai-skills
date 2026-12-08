@@ -19,6 +19,7 @@ from common import (
     load_json,
     now_iso,
     read_skill_meta,
+    resolve_introduced_by_blame,
     validate_report,
     write_json,
 )
@@ -136,9 +137,24 @@ def main() -> int:
         from common import dedupe_findings
 
         findings = dedupe_findings(findings)
+        history = resolve_introduced_by_blame(
+            repo,
+            checks["head_commit"] or checks["head_ref"],
+            context["merge_base"],
+            findings,
+        )
         summary = compute_summary(findings, strict=args.strict)
 
         notes = list(checks["warnings"])
+        if history["resolved"]:
+            notes.append(
+                "历史缺陷判定：按 git blame 定位行所属提交，"
+                f"本次引入 {history['introduced']} 条，历史遗留 {history['historical']} 条"
+            )
+        if history["unresolved"]:
+            notes.append(
+                f"{history['unresolved']} 条问题无法定位引入提交，沿用评审结果中的标记"
+            )
         if not args.ai_findings:
             notes.append("语义评审未执行：仅包含确定性规则结果")
         elif invalid_ai:

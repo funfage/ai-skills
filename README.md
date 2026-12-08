@@ -75,7 +75,7 @@ impact-output/
 每个 skill 独立版本、独立 tag：
 
 ```bash
-make release SKILL=hx-code-review VERSION=1.0.2
+make release SKILL=hx-code-review VERSION=1.0.3
 make release SKILL=hx-impact-analysis VERSION=0.1.0
 ```
 

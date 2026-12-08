@@ -3,7 +3,7 @@
 ## 版本规则
 
 - 每个 skill 独立版本，语义化版本 `MAJOR.MINOR.PATCH`；
-- tag 使用 `<skill>/v<version>`，例如 `hx-code-review/v1.0.2`；
+- tag 使用 `<skill>/v<version>`，例如 `hx-code-review/v1.0.3`；
 - schema、模板、skill 版本分开记录，输出 `manifest.json` 可追溯。
 
 ## 发布步骤
@@ -17,7 +17,7 @@ make test
 make package SKILL=hx-code-review
 
 # 4. 打本地 tag
-git tag -a hx-code-review/v1.0.2 -m "hx-code-review 1.0.2"
+git tag -a hx-code-review/v1.0.3 -m "hx-code-review 1.0.3"
 
 # 5. 推送（需明确确认）
 git push origin HEAD --tags

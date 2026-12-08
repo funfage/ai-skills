@@ -140,6 +140,8 @@ def _overview(ws, report: dict, style: dict) -> None:
         ("高危", summary.get("high", 0)),
         ("中危", summary.get("medium", 0)),
         ("低危", summary.get("low", 0)),
+        ("本次引入", summary.get("introduced", 0)),
+        ("历史遗留", summary.get("historical", 0)),
         ("已确认", summary.get("confirmed", 0)),
         ("待确认", summary.get("pending", 0)),
     ]

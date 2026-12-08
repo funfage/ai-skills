@@ -29,6 +29,7 @@
     <div class="card"><div class="k">高危</div><div class="v high">{{ summary.high }}</div></div>
     <div class="card"><div class="k">中危</div><div class="v medium">{{ summary.medium }}</div></div>
     <div class="card"><div class="k">低危</div><div class="v low">{{ summary.low }}</div></div>
+    <div class="card"><div class="k">历史遗留</div><div class="v">{{ summary.historical|default(0) }}</div></div>
     <div class="card"><div class="k">待确认</div><div class="v">{{ summary.pending }}</div></div>
   </div>
 
@@ -90,6 +91,7 @@
           <th>ID</th>
           <th>级别</th>
           <th>类别</th>
+          <th>引入</th>
           <th>位置</th>
           <th>问题</th>
           <th>建议</th>
@@ -105,6 +107,7 @@
           <td>{{ f.id }}</td>
           <td><span class="badge sev-{{ f.severity }}">{{ f.severity|severity_label }}</span></td>
           <td>{{ f.category }}</td>
+          <td>{% if f.introduced_by_change %}本次{% else %}历史{% endif %}</td>
           <td class="location">{{ f.file }}:{{ f.line }}</td>
           <td>{{ f.issue }}</td>
           <td>{{ f.suggestion }}</td>
@@ -117,6 +120,7 @@
                 置信度：{{ f.confidence|confidence_label }}
                 {% if f.rule_id %}｜规则：{{ f.rule_id }}{% endif %}
                 ｜本次引入：{{ f.introduced_by_change|yes_no }}
+                {% if f.blame_commit %}｜引入提交：{{ f.blame_commit }}{% endif %}
               </p>
             </details>
           </td>

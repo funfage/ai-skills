@@ -35,6 +35,7 @@ problem_columns:
   - { key: suggestion, header: 建议, width: 46, wrap: true }
   - { key: confidence_label, header: 置信度, width: 10 }
   - { key: introduced_label, header: 本次引入, width: 10 }
+  - { key: blame_commit, header: 引入提交, width: 12 }
   - { key: status, header: 是否采纳/状态, width: 16 }
   - { key: owner, header: 负责人, width: 12 }
   - { key: note, header: 备注, width: 28, wrap: true }

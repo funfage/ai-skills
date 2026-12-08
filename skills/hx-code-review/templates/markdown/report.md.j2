@@ -20,6 +20,8 @@
 
 - 已确认：{{ summary.confirmed }} 条
 - 待确认：{{ summary.pending }} 条
+- 本次引入：{{ summary.introduced|default(0) }} 条
+- 历史遗留：{{ summary.historical|default(0) }} 条
 
 ## 2. 评审范围
 
@@ -57,10 +59,10 @@
 ## 4. 问题清单
 
 {% if findings %}
-| ID | 级别 | 类别 | 位置 | 问题 | 建议 |
-|---|---|---|---|---|---|
+| ID | 级别 | 类别 | 引入 | 位置 | 问题 | 建议 |
+|---|---|---|---|---|---|---|
 {% for f in findings -%}
-| {{ f.id }} | {{ f.severity|severity_label }} | {{ f.category|md_cell }} | `{{ f.file }}:{{ f.line }}` | {{ f.issue|md_cell }} | {{ f.suggestion|md_cell }} |
+| {{ f.id }} | {{ f.severity|severity_label }} | {{ f.category|md_cell }} | {{ "本次" if f.introduced_by_change else "历史" }} | `{{ f.file }}:{{ f.line }}` | {{ f.issue|md_cell }} | {{ f.suggestion|md_cell }} |
 {% endfor %}
 {% else -%}
 未发现规则或 AI 语义评审问题。
@@ -77,6 +79,8 @@
 - **类别**：{{ f.category }}
 - **位置**：`{{ f.file }}:{{ f.line }}`
 - **本次引入**：{{ f.introduced_by_change|yes_no }}
+{% if f.blame_commit %}- **引入提交**：`{{ f.blame_commit }}`
+{% endif -%}
 - **置信度**：{{ f.confidence|confidence_label }}
 - **规则**：{{ f.rule_id or "-" }}
 

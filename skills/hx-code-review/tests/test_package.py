@@ -19,7 +19,7 @@ class PackageTest(unittest.TestCase):
             self.assertTrue(zip_path.exists())
             self.assertTrue(checksum_path.exists())
             checksum_text = checksum_path.read_text(encoding="utf-8")
-            self.assertRegex(checksum_text, r"^[0-9a-f]{64}\s+hx-code-review-1\.0\.2\.zip$")
+            self.assertRegex(checksum_text, r"^[0-9a-f]{64}\s+hx-code-review-1\.0\.3\.zip$")
 
             with zipfile.ZipFile(zip_path) as archive:
                 names = set(archive.namelist())
