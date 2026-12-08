@@ -1,0 +1,163 @@
+{
+  "schema_version": "1.0",
+  "meta": {
+    "project": "external-data-service",
+    "repo": "/Users/runfa/Workspace/projects/external-data-service",
+    "base_ref": "origin/master",
+    "head_ref": "feature/refactor",
+    "merge_base": "8f3c2a1d",
+    "commits": 5,
+    "changed_files": 23,
+    "generated_at": "2026-12-08T10:00:00+08:00",
+    "skill_version": "1.0.0",
+    "template_version": "1.0.0",
+    "review_mode": "branch",
+    "excluded": ["target/**", "generated/**", "*.lock"],
+    "tool": "code-review 1.0.0",
+    "notes": ["示例数据，用于验证三种报告模板"]
+  },
+  "summary": {
+    "conclusion": "建议修改",
+    "total": 5,
+    "high": 2,
+    "medium": 2,
+    "low": 1,
+    "confirmed": 4,
+    "pending": 1,
+    "adopted": 0,
+    "rejected": 0
+  },
+  "findings": [
+    {
+      "id": "P-01",
+      "severity": "high",
+      "category": "事务",
+      "module": "external-process",
+      "file": "src/main/java/com/example/external/service/ExternalProcessService.java",
+      "line": 128,
+      "issue": "@Transactional 方法被同类方法直接调用，事务不生效",
+      "evidence": "public void process() { this.doProcess(); } @Transactional public void doProcess() { ... }",
+      "impact": "异常时无法回滚，外部请求和本地流水可能不一致",
+      "suggestion": "把 doProcess 拆到独立 Bean，或通过代理对象调用",
+      "confidence": "high",
+      "status": "待确认",
+      "introduced_by_change": true,
+      "rule_id": "JS-010",
+      "source": "ai"
+    },
+    {
+      "id": "P-02",
+      "severity": "high",
+      "category": "SQL注入",
+      "module": "external-process",
+      "file": "src/main/resources/mapper/ExternalProcessMapper.xml",
+      "line": 42,
+      "issue": "MyBatis 使用 ${} 拼接交易码",
+      "evidence": "ORDER BY ${tradeCode}",
+      "impact": "外部参数可注入任意 SQL 片段",
+      "suggestion": "改为 #{}，动态排序使用字段白名单",
+      "confidence": "high",
+      "status": "待确认",
+      "introduced_by_change": true,
+      "rule_id": "SQL-001",
+      "source": "rule"
+    },
+    {
+      "id": "P-03",
+      "severity": "medium",
+      "category": "空指针异常",
+      "module": "external-process",
+      "file": "src/main/java/com/example/external/service/TokenService.java",
+      "line": 76,
+      "issue": "Optional.get() 前未判空",
+      "evidence": "return tokenCache.get(clientId).get();",
+      "impact": "clientId 无缓存时直接抛 NoSuchElementException",
+      "suggestion": "使用 orElseThrow 给出明确业务异常，或先 isPresent 判断",
+      "confidence": "medium",
+      "status": "待确认",
+      "introduced_by_change": true,
+      "rule_id": "JS-011",
+      "source": "ai"
+    },
+    {
+      "id": "P-04",
+      "severity": "medium",
+      "category": "并发",
+      "module": "external-process",
+      "file": "src/main/java/com/example/external/service/ExternalHandlerFactory.java",
+      "line": 35,
+      "issue": "静态 HashMap 缓存 Handler，存在并发写",
+      "evidence": "private static final Map<String, ExternalHandler> HANDLERS = new HashMap<>();",
+      "impact": "并发注册时可能丢数据或死循环",
+      "suggestion": "改为 ConcurrentHashMap，并在启动阶段完成注册",
+      "confidence": "high",
+      "status": "待确认",
+      "introduced_by_change": true,
+      "rule_id": "JS-008",
+      "source": "rule"
+    },
+    {
+      "id": "P-05",
+      "severity": "low",
+      "category": "日志规范",
+      "module": "external-process",
+      "file": "src/main/java/com/example/external/client/ExternalHttpClient.java",
+      "line": 88,
+      "issue": "使用 System.out.println 输出响应",
+      "evidence": "System.out.println(\"response=\" + response);",
+      "impact": "日志无法统一采集，可能输出敏感报文",
+      "suggestion": "改用统一日志组件并脱敏",
+      "confidence": "high",
+      "status": "待确认",
+      "introduced_by_change": true,
+      "rule_id": "JS-002",
+      "source": "rule"
+    }
+  ],
+  "impact": [
+    {
+      "type": "接口",
+      "object": "POST /external/process",
+      "impact": "请求入口不变，但内部改为模板 + 策略编排，需要回归各交易码分支",
+      "confidence": "high",
+      "needs_confirm": false
+    },
+    {
+      "type": "配置",
+      "object": "external.dispatch.proxy-server",
+      "impact": "新增代理出口配置，缺失时可能启动失败或走默认值",
+      "confidence": "medium",
+      "needs_confirm": true
+    },
+    {
+      "type": "数据表",
+      "object": "ext_process_log",
+      "impact": "流水字段新增 request_id，需要确认旧数据兼容和索引",
+      "confidence": "medium",
+      "needs_confirm": true
+    }
+  ],
+  "uncovered": [
+    {
+      "item": "跨仓调用方",
+      "reason": "当前只分析 external-data-service，上游调用方未纳入",
+      "action": "结合服务依赖清单确认调用方"
+    },
+    {
+      "item": "动态调用 / 反射 / AOP",
+      "reason": "静态规则和文本分析可能无法识别运行时绑定",
+      "action": "对关键交易码做启动验证或集成测试"
+    },
+    {
+      "item": "编译、单测、静态扫描",
+      "reason": "当前示例未执行 Maven/测试/扫描工具",
+      "action": "在 CI 或本地补齐后再下最终结论"
+    }
+  ],
+  "checklist": [
+    {"layer": "全局", "item": "编译通过", "result": "未执行", "note": "由 CI 或本地 Maven 验证"},
+    {"layer": "Controller", "item": "入口参数校验", "result": "待人工确认", "note": "检查必填、长度、枚举"},
+    {"layer": "Service", "item": "@Transactional 自调用", "result": "待人工确认", "note": "自调用不会开启事务", "rule_id": "JS-010"},
+    {"layer": "SQL", "item": "${} 拼接", "result": "有问题", "note": "ORDER BY ${tradeCode}", "rule_id": "SQL-001"}
+  ]
+}

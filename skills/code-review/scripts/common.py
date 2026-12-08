@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""code-review skill 公共工具。"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import subprocess
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Iterable
+
+import yaml
+
+SKILL_VERSION = "1.0.0"
+TEMPLATE_VERSION = "1.0.0"
+SCHEMA_VERSION = "1.0"
+
+SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
+SEVERITY_LABEL = {"high": "高", "medium": "中", "low": "低"}
+CONFIDENCE_LABEL = {"high": "高", "medium": "中", "low": "低"}
+STATUS_LABEL = {
+    "pending": "待确认",
+    "confirmed": "已确认",
+    "adopted": "采纳",
+    "rejected": "不采纳",
+}
+
+DEFAULT_EXCLUDES = [
+    "target/**",
+    "build/**",
+    "out/**",
+    "dist/**",
+    "generated/**",
+    "**/generated/**",
+    "**/__pycache__/**",
+    ".git/**",
+    "*.lock",
+    "*.min.js",
+    "*.class",
+    "*.jar",
+    "*.war",
+    "*.zip",
+]
+
+LANGUAGE_MAP = {
+    ".java": "Java",
+    ".xml": "XML",
+    ".sql": "SQL",
+    ".yaml": "YAML",
+    ".yml": "YAML",
+    ".properties": "Properties",
+    ".json": "JSON",
+    ".md": "Markdown",
+    ".html": "HTML",
+    ".css": "CSS",
+    ".js": "JavaScript",
+    ".ts": "TypeScript",
+    ".vue": "Vue",
+    ".py": "Python",
+    ".sh": "Shell",
+}
+
+
+class SkillError(RuntimeError):
+    """可预期的 skill 执行错误。"""
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def run_git(repo: Path, args: list[str], check: bool = True) -> str:
+    """在 repo 下执行 git，返回 stdout。"""
+    cmd = ["git", "-C", str(repo), *args]
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if check and proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise SkillError(f"git {' '.join(args)} 失败：{detail}")
+    return proc.stdout.strip()
+
+
+def git_ok(repo: Path) -> bool:
+    try:
+        return run_git(repo, ["rev-parse", "--is-inside-work-tree"]) == "true"
+    except Exception:
+        return False
+
+
+def resolve_commit(repo: Path, ref: str) -> str:
+    return run_git(repo, ["rev-parse", "--verify", f"{ref}^{{commit}}"])
+
+
+def merge_base(repo: Path, base: str, head: str) -> str:
+    out = run_git(repo, ["merge-base", base, head], check=False)
+    if not out:
+        raise SkillError(f"无法计算 {base} 与 {head} 的共同祖先，请确认分支关系")
+    return out
+
+
+def detect_default_base(repo: Path) -> str | None:
+    """优先 origin/HEAD，其次 origin/master、origin/main，最后本地 master/main。"""
+    try:
+        ref = run_git(repo, ["symbolic-ref", "refs/remotes/origin/HEAD", "--short"], check=False)
+        if ref:
+            return ref
+    except Exception:
+        pass
+
+    candidates = ["origin/master", "origin/main", "master", "main"]
+    for ref in candidates:
+        if run_git(repo, ["rev-parse", "--verify", f"{ref}^{{commit}}"], check=False):
+            return ref
+    return None
+
+
+def is_shallow(repo: Path) -> bool:
+    return run_git(repo, ["rev-parse", "--is-shallow-repository"], check=False) == "true"
+
+
+def working_tree_dirty(repo: Path) -> bool:
+    return bool(run_git(repo, ["status", "--porcelain"], check=False))
+
+
+def list_refs(repo: Path) -> list[str]:
+    out = run_git(repo, ["branch", "-a", "--format=%(refname:short)"], check=False)
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def is_excluded(path: str, patterns: Iterable[str]) -> bool:
+    p = path.replace("\\", "/").lstrip("./")
+    for raw in patterns:
+        pat = raw.replace("\\", "/").lstrip("./")
+        if fnmatch.fnmatch(p, pat):
+            return True
+        # target/** 兼容 target 本身
+        if pat.endswith("/**") and p == pat[:-3]:
+            return True
+        if fnmatch.fnmatch(Path(p).name, pat):
+            return True
+    return False
+
+
+def language_for(path: str) -> str:
+    return LANGUAGE_MAP.get(Path(path).suffix.lower(), "Other")
+
+
+def module_for(path: str) -> str:
+    parts = [p for p in path.replace("\\", "/").split("/") if p]
+    if len(parts) >= 3 and parts[0] in {"src", "app"}:
+        return parts[2]
+    if len(parts) >= 2:
+        return parts[-2]
+    return "root"
+
+
+def load_json(path: Path) -> Any:
+    with path.open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+
+
+def load_yaml(path: Path) -> Any:
+    with path.open("r", encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
+def read_text(path: Path, default: str = "") -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return default
+
+
+def severity_value(raw: Any) -> str:
+    value = str(raw or "low").strip().lower()
+    aliases = {
+        "critical": "high",
+        "blocker": "high",
+        "error": "high",
+        "warning": "medium",
+        "warn": "medium",
+        "info": "low",
+        "suggestion": "low",
+    }
+    value = aliases.get(value, value)
+    return value if value in SEVERITY_ORDER else "low"
+
+
+def normalize_finding(raw: dict[str, Any], source: str) -> dict[str, Any] | None:
+    """校验并标准化单条问题；缺关键字段返回 None。"""
+    if not isinstance(raw, dict):
+        return None
+
+    file = str(raw.get("file") or raw.get("path") or "").strip().replace("\\", "/")
+    issue = str(raw.get("issue") or raw.get("title") or raw.get("message") or "").strip()
+    suggestion = str(raw.get("suggestion") or raw.get("fix") or "").strip()
+    line_raw = raw.get("line") or raw.get("line_number") or 0
+    try:
+        line = int(line_raw)
+    except (TypeError, ValueError):
+        line = 0
+
+    if not file or not issue or not suggestion or line <= 0:
+        return None
+
+    evidence = str(raw.get("evidence") or raw.get("code") or "").strip()
+    category = str(raw.get("category") or "未分类").strip()
+    severity = severity_value(raw.get("severity"))
+    confidence = str(raw.get("confidence") or "medium").strip().lower()
+    if confidence not in SEVERITY_ORDER:
+        confidence = "medium"
+
+    introduced = raw.get("introduced_by_change")
+    if introduced is None:
+        introduced = True
+
+    return {
+        "id": str(raw.get("id") or ""),
+        "severity": severity,
+        "category": category,
+        "module": str(raw.get("module") or module_for(file)),
+        "file": file,
+        "line": line,
+        "issue": issue,
+        "evidence": evidence,
+        "impact": str(raw.get("impact") or "").strip(),
+        "suggestion": suggestion,
+        "confidence": confidence,
+        "status": str(raw.get("status") or "待确认"),
+        "introduced_by_change": bool(introduced),
+        "rule_id": str(raw.get("rule_id") or ""),
+        "source": str(raw.get("source") or source),
+    }
+
+
+def clean_findings(items: Any, source: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if isinstance(items, dict):
+        items = items.get("findings") or items.get("items") or []
+    if not isinstance(items, list):
+        return [], [{"reason": "findings 不是数组", "raw": items}]
+
+    valid: list[dict[str, Any]] = []
+    invalid: list[dict[str, Any]] = []
+    for raw in items:
+        finding = normalize_finding(raw, source)
+        if finding:
+            valid.append(finding)
+        else:
+            invalid.append({"reason": "缺少 file/line/issue/suggestion", "raw": raw})
+    return valid, invalid
+
+
+def _score(finding: dict[str, Any]) -> tuple[int, int, int]:
+    return (
+        -SEVERITY_ORDER.get(finding["severity"], 9),
+        len(finding.get("evidence", "")) + len(finding.get("suggestion", "")),
+        1 if finding.get("introduced_by_change") else 0,
+    )
+
+
+def dedupe_findings(findings: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: dict[tuple[str, int, str, str], dict[str, Any]] = {}
+    for finding in findings:
+        key = (
+            finding["file"].lower(),
+            int(finding["line"]),
+            finding["category"].strip().lower(),
+            finding["issue"].strip().lower(),
+        )
+        current = merged.get(key)
+        if not current:
+            merged[key] = finding
+            continue
+
+        if _score(finding) > _score(current):
+            winner = dict(finding)
+        else:
+            winner = dict(current)
+
+        sources = {current.get("source", ""), finding.get("source", "")}
+        sources.discard("")
+        if "rule" in sources and "ai" in sources:
+            winner["source"] = "rule+ai"
+        elif sources:
+            winner["source"] = "+".join(sorted(sources))
+
+        if len(finding.get("evidence", "")) > len(current.get("evidence", "")):
+            winner["evidence"] = finding["evidence"]
+        if len(finding.get("suggestion", "")) > len(current.get("suggestion", "")):
+            winner["suggestion"] = finding["suggestion"]
+        merged[key] = winner
+
+    result = list(merged.values())
+    result.sort(
+        key=lambda f: (
+            SEVERITY_ORDER.get(f["severity"], 9),
+            f["file"],
+            int(f["line"]),
+        )
+    )
+    for index, finding in enumerate(result, start=1):
+        finding["id"] = f"P-{index:02d}"
+    return result
+
+
+def compute_summary(findings: list[dict[str, Any]], strict: bool = False) -> dict[str, Any]:
+    high = sum(1 for f in findings if f["severity"] == "high")
+    medium = sum(1 for f in findings if f["severity"] == "medium")
+    low = sum(1 for f in findings if f["severity"] == "low")
+    pending = sum(
+        1
+        for f in findings
+        if f.get("confidence") == "low" or "待确认" in f.get("status", "")
+    )
+    confirmed = len(findings) - pending
+
+    if high:
+        conclusion = "阻断" if strict else "建议修改"
+    elif medium:
+        conclusion = "建议修改"
+    elif low:
+        conclusion = "可通过，有优化项"
+    else:
+        conclusion = "通过"
+
+    return {
+        "conclusion": conclusion,
+        "total": len(findings),
+        "high": high,
+        "medium": medium,
+        "low": low,
+        "confirmed": confirmed,
+        "pending": pending,
+        "adopted": sum(1 for f in findings if f.get("status") in {"采纳", "已采纳"}),
+        "rejected": sum(1 for f in findings if f.get("status") in {"不采纳", "已拒绝"}),
+    }
+
+
+def validate_report(report: dict[str, Any]) -> list[str]:
+    """轻量校验最终报告，避免缺字段导致模板渲染出空报告。"""
+    errors: list[str] = []
+    for key in ("meta", "summary", "findings"):
+        if key not in report:
+            errors.append(f"缺少字段：{key}")
+
+    meta = report.get("meta") or {}
+    for key in ("project", "base_ref", "head_ref", "generated_at"):
+        if not meta.get(key):
+            errors.append(f"meta 缺少字段：{key}")
+
+    summary = report.get("summary") or {}
+    for key in ("conclusion", "total", "high", "medium", "low"):
+        if key not in summary:
+            errors.append(f"summary 缺少字段：{key}")
+
+    for index, finding in enumerate(report.get("findings") or [], start=1):
+        for key in ("id", "severity", "category", "file", "line", "issue", "suggestion"):
+            if key not in finding or finding.get(key) in (None, ""):
+                errors.append(f"第 {index} 条问题缺少字段：{key}")
+        if finding.get("severity") not in SEVERITY_ORDER:
+            errors.append(f"第 {index} 条问题级别非法：{finding.get('severity')}")
+        if not isinstance(finding.get("line"), int) or finding.get("line", 0) < 1:
+            errors.append(f"第 {index} 条问题行号非法：{finding.get('line')}")
+    return errors
+
+
+def build_checklist(manual_rules: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    checklist = [
+        {"layer": "全局", "item": "编译通过", "result": "未执行", "note": "由 CI 或本地 Maven 验证"},
+        {"layer": "全局", "item": "单元测试通过", "result": "未执行", "note": "由 CI 或本地 Maven 验证"},
+        {"layer": "全局", "item": "静态扫描通过", "result": "未执行", "note": "Checkstyle/PMD/SpotBugs 等"},
+    ]
+    for rule in manual_rules:
+        checklist.append(
+            {
+                "layer": str(rule.get("layer") or "人工"),
+                "item": str(rule.get("title") or rule.get("id") or "人工检查"),
+                "result": "待人工确认",
+                "note": str(rule.get("check") or ""),
+                "rule_id": str(rule.get("id") or ""),
+            }
+        )
+    return checklist
+
+
+def default_uncovered() -> list[dict[str, str]]:
+    return [
+        {
+            "item": "跨仓调用方",
+            "reason": "当前只分析本仓库，其他仓库的调用方未纳入",
+            "action": "结合服务依赖清单或调用链平台确认",
+        },
+        {
+            "item": "动态调用 / 反射 / AOP",
+            "reason": "静态规则和文本分析可能无法识别运行时绑定",
+            "action": "对关键路径做启动验证或集成测试",
+        },
+        {
+            "item": "运行时配置",
+            "reason": "配置中心、环境变量和数据库中的实际值未纳入",
+            "action": "核对生产/测试配置差异",
+        },
+        {
+            "item": "编译、单测、静态扫描",
+            "reason": "当前环境未执行 Maven/测试/扫描工具",
+            "action": "在 CI 或本地补齐后再下最终结论",
+        },
+    ]
+
+
+def read_skill_meta(skill_dir: Path) -> dict[str, Any]:
+    meta_path = skill_dir / "skill.yaml"
+    if meta_path.exists():
+        return load_yaml(meta_path)
+    return {"name": "code-review", "version": SKILL_VERSION}

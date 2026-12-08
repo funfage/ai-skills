@@ -1,0 +1,48 @@
+font: Microsoft YaHei
+code_font: Consolas
+header:
+  fill: "1F4E79"
+  font_color: "FFFFFF"
+  height: 26
+  bold: true
+title:
+  fill: "DDEBF7"
+  font_color: "1F4E79"
+  height: 24
+border:
+  color: "D9D9D9"
+  style: thin
+severity_colors:
+  high: "F8CBAD"
+  medium: "FFE699"
+  low: "E7E6E6"
+tab_colors:
+  overview: "1F4E79"
+  problems: "C00000"
+  key: "ED7D31"
+  impact: "7030A0"
+  coverage: "548235"
+problem_columns:
+  - { key: id, header: ID, width: 8 }
+  - { key: severity_label, header: 级别, width: 8 }
+  - { key: category, header: 类别, width: 16 }
+  - { key: module, header: 模块, width: 14 }
+  - { key: file, header: 文件, width: 42, wrap: true }
+  - { key: line, header: 行号, width: 8 }
+  - { key: issue, header: 问题, width: 38, wrap: true }
+  - { key: evidence, header: 证据, width: 46, wrap: true }
+  - { key: impact, header: 影响, width: 38, wrap: true }
+  - { key: suggestion, header: 建议, width: 46, wrap: true }
+  - { key: confidence_label, header: 置信度, width: 10 }
+  - { key: introduced_label, header: 本次引入, width: 10 }
+  - { key: status, header: 是否采纳/状态, width: 16 }
+  - { key: owner, header: 负责人, width: 12 }
+  - { key: note, header: 备注, width: 28, wrap: true }
+  - { key: source, header: 来源, width: 10 }
+key_columns:
+  - { key: id, header: ID, width: 8 }
+  - { key: severity_label, header: 级别, width: 8 }
+  - { key: location, header: 位置, width: 38, wrap: true }
+  - { key: issue, header: 问题, width: 40, wrap: true }
+  - { key: evidence, header: 证据, width: 50, wrap: true }
+  - { key: suggestion, header: 建议, width: 50, wrap: true }

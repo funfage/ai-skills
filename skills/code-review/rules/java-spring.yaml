@@ -1,0 +1,187 @@
+version: 1
+rules:
+  - id: JS-001
+    title: printStackTrace 直接输出异常
+    severity: medium
+    category: 异常处理
+    applies_to: [".java"]
+    pattern: '\.printStackTrace\s*\('
+    message: 直接调用 printStackTrace 会绕过统一日志，丢失 traceId 和脱敏能力。
+    impact: 线上排查困难，异常信息可能进入标准错误流，无法被日志平台采集。
+    suggestion: 改为使用项目统一日志组件，记录异常对象和关键业务上下文。
+    confidence: high
+    enabled: true
+
+  - id: JS-002
+    title: 使用 System.out/err 输出
+    severity: low
+    category: 日志规范
+    applies_to: [".java"]
+    pattern: 'System\.(out|err)\.print'
+    message: 使用 System.out/err 而不是日志框架，无法统一级别、格式和采集。
+    impact: 日志丢失、重复或污染标准输出。
+    suggestion: 改为 SLF4J/Logback 等统一日志组件。
+    confidence: high
+    enabled: true
+
+  - id: JS-003
+    title: 空 catch 块
+    severity: medium
+    category: 异常处理
+    applies_to: [".java"]
+    pattern: 'catch\s*\([^)]*\)\s*\{\s*\}'
+    message: 捕获异常后没有记录、没有转换、没有抛出，问题会被静默吞掉。
+    impact: 失败无感知，数据状态可能不一致。
+    suggestion: 至少记录日志；能处理则处理，不能处理则转换为业务异常或继续抛出。
+    confidence: high
+    enabled: true
+
+  - id: JS-004
+    title: 字符串使用 == / != 比较
+    severity: medium
+    category: 正确性
+    applies_to: [".java"]
+    pattern: '"[^"]*"\s*(==|!=)|(==|!=)\s*"[^"]*"'
+    message: Java 字符串比较应使用 equals，== 比较的是引用。
+    impact: 条件判断偶发失效，且难以复现。
+    suggestion: 改为常量.equals(变量) 或 Objects.equals。
+    confidence: medium
+    enabled: true
+
+  - id: JS-005
+    title: 方法内创建 SimpleDateFormat
+    severity: medium
+    category: 并发
+    applies_to: [".java"]
+    pattern: 'new\s+SimpleDateFormat\s*\('
+    message: SimpleDateFormat 非线程安全，方法内反复创建也有性能开销。
+    impact: 并发下可能解析错乱或抛异常。
+    suggestion: 使用 DateTimeFormatter，或每个线程独立实例。
+    confidence: medium
+    enabled: true
+
+  - id: JS-006
+    title: 请求链路中使用 Thread.sleep
+    severity: medium
+    category: 性能
+    applies_to: [".java"]
+    pattern: 'Thread\.sleep\s*\('
+    message: 请求链路中的 Thread.sleep 会占用线程，放大 RT。
+    impact: 高并发下线程池耗尽，接口超时。
+    suggestion: 改为异步调度、延迟队列或重试组件。
+    confidence: medium
+    enabled: true
+
+  - id: JS-007
+    title: 捕获过于宽泛的 Exception
+    severity: low
+    category: 异常处理
+    applies_to: [".java"]
+    pattern: 'catch\s*\(\s*Exception\s+'
+    message: 直接捕获 Exception 容易把不可恢复错误一起吞掉。
+    impact: 隐藏真实问题，异常处理粒度不足。
+    suggestion: 捕获具体异常；确实需要兜底时，记录完整异常并明确处理策略。
+    confidence: medium
+    enabled: true
+
+  - id: JS-008
+    title: 静态可变集合
+    severity: medium
+    category: 并发
+    applies_to: [".java"]
+    pattern: 'static\s+(final\s+)?(HashMap|ArrayList|HashSet|LinkedList)\s*<'
+    message: 静态可变集合在多线程下可能被并发修改。
+    impact: 数据错乱、ConcurrentModificationException。
+    suggestion: 使用并发容器或不可变集合，并明确生命周期。
+    confidence: medium
+    enabled: true
+
+  - id: JS-009
+    title: "@Async 自调用"
+    severity: high
+    category: 并发
+    applies_to: [".java"]
+    manual: true
+    layer: Service
+    check: 检查 @Async 方法是否被同类方法直接调用；自调用不会走代理，异步不生效。
+    suggestion: 拆分到独立 Bean，或通过代理对象调用。
+
+  - id: JS-010
+    title: "@Transactional 自调用"
+    severity: high
+    category: 事务
+    applies_to: [".java"]
+    manual: true
+    layer: Service
+    check: 检查 @Transactional 方法是否被同类方法直接调用；自调用不会开启事务。
+    suggestion: 拆分到独立 Bean，或通过代理对象调用。
+
+  - id: JS-011
+    title: Optional.get 未判空
+    severity: medium
+    category: 空指针异常
+    applies_to: [".java"]
+    manual: true
+    layer: Service
+    check: 检查 Optional.get() 前是否有 isPresent()/orElse 等保护。
+    suggestion: 使用 orElseThrow、map、ifPresent，避免直接 get。
+
+  - id: JS-012
+    title: "@Value 注入静态字段"
+    severity: medium
+    category: 配置
+    applies_to: [".java"]
+    manual: true
+    layer: Service
+    check: 检查 @Value 是否标注在 static 字段上；Spring 不会注入静态字段。
+    suggestion: 改为实例字段，或使用构造器注入。
+
+  - id: JS-013
+    title: RestTemplate 未设置超时
+    severity: medium
+    category: 外部调用
+    applies_to: [".java"]
+    manual: true
+    layer: Service
+    check: 检查 RestTemplate/WebClient 是否配置连接和读取超时。
+    suggestion: 显式设置 connectTimeout/readTimeout，并配置重试策略。
+
+  - id: JS-014
+    title: "@RequestMapping 未限定 HTTP 方法"
+    severity: low
+    category: 接口规范
+    applies_to: [".java"]
+    manual: true
+    layer: Controller
+    check: 检查 @RequestMapping 是否限定 GET/POST 等方法。
+    suggestion: 使用 @GetMapping/@PostMapping，或显式指定 method。
+
+  - id: JS-015
+    title: "@Scheduled 缺少分布式互斥"
+    severity: high
+    category: 并发
+    applies_to: [".java"]
+    manual: true
+    layer: Service
+    check: 多实例部署时，@Scheduled 任务是否用分布式锁/选主避免重复执行。
+    suggestion: 引入分布式锁、调度平台或选主机制。
+
+  - id: JS-016
+    title: "@Cacheable key 不完整"
+    severity: medium
+    category: 缓存
+    applies_to: [".java"]
+    manual: true
+    layer: Service
+    check: 检查 @Cacheable 的 key 是否包含租户、业务类型、版本等区分维度。
+    suggestion: 明确 key 组成，避免不同业务命中同一缓存。
+
+  - id: JS-017
+    title: "@EventListener 事务边界"
+    severity: medium
+    category: 事务
+    applies_to: [".java"]
+    manual: true
+    layer: Service
+    check: 检查事件监听是否依赖事务提交后的数据；必要时使用 @TransactionalEventListener。
+    suggestion: 明确 AFTER_COMMIT/REQUIRES_NEW 等传播行为。

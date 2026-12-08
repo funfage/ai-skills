@@ -1,0 +1,130 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "code-review report",
+  "type": "object",
+  "required": ["meta", "summary", "findings"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "default": "1.0"
+    },
+    "meta": {
+      "type": "object",
+      "required": ["project", "base_ref", "head_ref", "generated_at"],
+      "properties": {
+        "project": { "type": "string" },
+        "repo": { "type": "string" },
+        "base_ref": { "type": "string" },
+        "head_ref": { "type": "string" },
+        "merge_base": { "type": "string" },
+        "commits": { "type": "integer", "minimum": 0 },
+        "changed_files": { "type": "integer", "minimum": 0 },
+        "generated_at": { "type": "string" },
+        "skill_version": { "type": "string" },
+        "template_version": { "type": "string" },
+        "review_mode": { "type": "string" },
+        "excluded": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "tool": { "type": "string" },
+        "notes": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": true
+    },
+    "summary": {
+      "type": "object",
+      "required": ["conclusion", "total", "high", "medium", "low"],
+      "properties": {
+        "conclusion": { "type": "string" },
+        "total": { "type": "integer", "minimum": 0 },
+        "high": { "type": "integer", "minimum": 0 },
+        "medium": { "type": "integer", "minimum": 0 },
+        "low": { "type": "integer", "minimum": 0 },
+        "confirmed": { "type": "integer", "minimum": 0 },
+        "pending": { "type": "integer", "minimum": 0 },
+        "adopted": { "type": "integer", "minimum": 0 },
+        "rejected": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/finding" }
+    },
+    "impact": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/impact" }
+    },
+    "uncovered": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/uncovered" }
+    },
+    "checklist": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/checklist_item" }
+    }
+  },
+  "definitions": {
+    "finding": {
+      "type": "object",
+      "required": ["id", "severity", "category", "file", "line", "issue", "suggestion"],
+      "properties": {
+        "id": { "type": "string" },
+        "severity": { "type": "string", "enum": ["high", "medium", "low"] },
+        "category": { "type": "string" },
+        "module": { "type": "string" },
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "issue": { "type": "string" },
+        "evidence": { "type": "string" },
+        "impact": { "type": "string" },
+        "suggestion": { "type": "string" },
+        "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+        "status": { "type": "string" },
+        "introduced_by_change": { "type": "boolean" },
+        "rule_id": { "type": "string" },
+        "source": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "impact": {
+      "type": "object",
+      "required": ["type", "object"],
+      "properties": {
+        "type": { "type": "string" },
+        "object": { "type": "string" },
+        "impact": { "type": "string" },
+        "confidence": { "type": "string" },
+        "needs_confirm": { "type": "boolean" }
+      },
+      "additionalProperties": true
+    },
+    "uncovered": {
+      "type": "object",
+      "required": ["item"],
+      "properties": {
+        "item": { "type": "string" },
+        "reason": { "type": "string" },
+        "action": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "checklist_item": {
+      "type": "object",
+      "required": ["layer", "item", "result"],
+      "properties": {
+        "layer": { "type": "string" },
+        "item": { "type": "string" },
+        "result": { "type": "string" },
+        "note": { "type": "string" },
+        "rule_id": { "type": "string" }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

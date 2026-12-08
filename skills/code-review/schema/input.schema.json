@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "code-review input",
+  "type": "object",
+  "required": ["repo_path"],
+  "properties": {
+    "repo_path": {
+      "type": "string",
+      "description": "Java 项目根目录"
+    },
+    "base_ref": {
+      "type": "string",
+      "default": "origin/master"
+    },
+    "head_ref": {
+      "type": "string",
+      "default": "HEAD"
+    },
+    "formats": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["md", "markdown", "xlsx", "excel", "html", "csv", "json"]
+      },
+      "default": ["md", "xlsx", "html"]
+    },
+    "focus": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["transaction", "null", "concurrency", "sql", "security", "performance", "logging", "compatibility"]
+      },
+      "default": []
+    },
+    "project_name": {
+      "type": "string"
+    },
+    "ai_findings": {
+      "type": "string",
+      "description": "AI 语义评审结果 JSON 路径"
+    },
+    "out_dir": {
+      "type": "string",
+      "default": "review-output"
+    },
+    "strict": {
+      "type": "boolean",
+      "default": false,
+      "description": "高危问题是否输出阻断结论"
+    }
+  },
+  "additionalProperties": false
+}

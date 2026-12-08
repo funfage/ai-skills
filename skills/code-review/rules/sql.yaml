@@ -1,0 +1,89 @@
+version: 1
+rules:
+  - id: SQL-001
+    title: MyBatis 中使用 ${} 拼接
+    severity: high
+    category: SQL注入
+    applies_to: [".xml", ".java"]
+    pattern: '\$\{'
+    message: ${} 是字符串直接拼接，存在 SQL 注入风险。
+    impact: 可被构造参数注入任意 SQL。
+    suggestion: 改为 #{} 预编译参数；必须动态拼接时使用白名单校验。
+    confidence: high
+    enabled: true
+
+  - id: SQL-002
+    title: SELECT *
+    severity: low
+    category: SQL规范
+    applies_to: [".xml", ".sql", ".java"]
+    pattern: '(?i)\bselect\s+\*'
+    message: SELECT * 会读取不需要的列，增加 IO 和网络传输。
+    impact: 表结构变化时容易影响映射，性能也不可控。
+    suggestion: 明确列出所需字段。
+    confidence: high
+    enabled: true
+
+  - id: SQL-003
+    title: LIKE 前导通配符
+    severity: medium
+    category: SQL性能
+    applies_to: [".xml", ".sql", ".java"]
+    pattern: '(?i)\blike\s+[''"]?%'
+    message: LIKE '%xxx' 无法使用普通索引，容易全表扫描。
+    impact: 数据量大时查询明显变慢。
+    suggestion: 改为后缀匹配、全文索引或搜索引擎。
+    confidence: medium
+    enabled: true
+
+  - id: SQL-004
+    title: INSERT 未指定列名
+    severity: medium
+    category: SQL规范
+    applies_to: [".xml", ".sql", ".java"]
+    pattern: '(?i)\binsert\s+into\s+\w+\s+values'
+    message: INSERT 不写列名，表结构变化时容易插入错位。
+    impact: 新增字段或调整顺序后数据错乱。
+    suggestion: 显式列出列名和对应值。
+    confidence: high
+    enabled: true
+
+  - id: SQL-005
+    title: UPDATE/DELETE 缺少 WHERE
+    severity: high
+    category: 数据安全
+    applies_to: [".xml", ".sql", ".java"]
+    manual: true
+    layer: SQL
+    check: 检查 UPDATE/DELETE 是否有 WHERE；动态 SQL 是否可能把 WHERE 条件整体跳过。
+    suggestion: 强制校验 WHERE 条件，必要时加逻辑删除和影响行数校验。
+
+  - id: SQL-006
+    title: 大表查询缺少分页/限制
+    severity: medium
+    category: SQL性能
+    applies_to: [".xml", ".sql", ".java"]
+    manual: true
+    layer: SQL
+    check: 检查大表查询是否缺少 LIMIT/分页，是否可能一次拉取全量数据。
+    suggestion: 增加分页、游标或批量限制。
+
+  - id: SQL-007
+    title: IN 条件字符串拼接
+    severity: high
+    category: SQL注入
+    applies_to: [".xml", ".sql", ".java"]
+    manual: true
+    layer: SQL
+    check: 检查 IN 条件是否由外部参数拼接，是否使用 foreach + #{}。
+    suggestion: 使用 MyBatis foreach 和 #{}，并限制集合大小。
+
+  - id: SQL-008
+    title: 动态 ORDER BY 未白名单
+    severity: high
+    category: SQL注入
+    applies_to: [".xml", ".sql", ".java"]
+    manual: true
+    layer: SQL
+    check: 检查 ORDER BY/GROUP BY 是否直接拼接外部参数。
+    suggestion: 使用字段白名单映射，禁止直接拼接。

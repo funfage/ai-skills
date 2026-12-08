@@ -1,0 +1,120 @@
+version: 1
+rules:
+  - id: SEC-001
+    title: 疑似硬编码密钥
+    severity: high
+    category: 安全
+    applies_to: [".java", ".yaml", ".yml", ".properties", ".xml"]
+    pattern: >-
+      (?i)(password|passwd|secret|token|accesskey|secretkey)\s*[:=]\s*["'][^"']{6,}["']
+    message: 代码中出现疑似硬编码密码、token 或密钥。
+    impact: 凭据随代码泄露，无法轮换。
+    suggestion: 迁移到配置中心/密钥管理，代码中只保留占位符。
+    confidence: medium
+    enabled: true
+
+  - id: SEC-002
+    title: 使用 MD5/SHA1
+    severity: high
+    category: 安全
+    applies_to: [".java"]
+    pattern: '(?i)\b(md5|sha-?1)\b'
+    message: MD5/SHA1 不适合口令或敏感数据摘要。
+    impact: 易被碰撞或暴力破解。
+    suggestion: 口令使用 BCrypt/Argon2；完整性校验使用 SHA-256 及以上。
+    confidence: medium
+    enabled: true
+
+  - id: SEC-003
+    title: 使用 Random 生成安全相关值
+    severity: medium
+    category: 安全
+    applies_to: [".java"]
+    pattern: 'new\s+Random\s*\('
+    message: java.util.Random 不是密码学安全随机数。
+    impact: token、验证码、盐值可能被预测。
+    suggestion: 使用 SecureRandom。
+    confidence: medium
+    enabled: true
+
+  - id: SEC-004
+    title: 日志输出敏感字段
+    severity: high
+    category: 安全
+    applies_to: [".java"]
+    pattern: >-
+      (?i)log\.(info|debug|warn|error)\([^)]*(password|passwd|token|idcard|mobile|phone)
+    message: 日志中直接输出密码、token、身份证、手机号等敏感信息。
+    impact: 违反数据安全要求，日志平台可能扩散泄露。
+    suggestion: 脱敏输出，或只记录业务主键。
+    confidence: medium
+    enabled: true
+
+  - id: SEC-005
+    title: 信任所有证书/主机名
+    severity: high
+    category: 安全
+    applies_to: [".java"]
+    pattern: >-
+      (?i)(TrustAllCerts|trustAll|ALLOW_ALL_HOSTNAME_VERIFIER|NoopHostnameVerifier)
+    message: 关闭证书或主机名校验，HTTPS 形同虚设。
+    impact: 易受中间人攻击。
+    suggestion: 使用受信任证书链，按环境配置 CA。
+    confidence: high
+    enabled: true
+
+  - id: SEC-006
+    title: SQL 字符串拼接
+    severity: high
+    category: 安全
+    applies_to: [".java"]
+    pattern: '(?i)(select|update|delete|insert)[^;\n]*\+'
+    message: SQL 由字符串拼接构造，存在注入风险。
+    impact: 外部参数可改变 SQL 语义。
+    suggestion: 使用 PreparedStatement 或 MyBatis #{}。
+    confidence: medium
+    enabled: true
+
+  - id: SEC-007
+    title: 直接反序列化外部数据
+    severity: medium
+    category: 安全
+    applies_to: [".java"]
+    pattern: 'new\s+ObjectInputStream\s*\('
+    message: ObjectInputStream 反序列化外部数据可能导致远程代码执行。
+    impact: 恶意流可触发 gadget 链。
+    suggestion: 使用 JSON/Protobuf 等安全协议，并做类型白名单。
+    confidence: medium
+    enabled: true
+
+  - id: SEC-008
+    title: 跨域允许所有来源
+    severity: medium
+    category: 安全
+    applies_to: [".java"]
+    pattern: '@CrossOrigin\s*\([^)]*origins\s*=\s*"\*"'
+    message: 允许所有来源跨域，可能扩大攻击面。
+    impact: 敏感接口可被任意站点调用。
+    suggestion: 配置明确域名白名单，并限制方法和请求头。
+    confidence: high
+    enabled: true
+
+  - id: SEC-009
+    title: 安全配置 permitAll 范围过大
+    severity: high
+    category: 安全
+    applies_to: [".java"]
+    manual: true
+    layer: Controller
+    check: 检查 SecurityFilterChain/permitAll 是否放行了不该公开的接口。
+    suggestion: 按路径白名单放行，默认拒绝。
+
+  - id: SEC-010
+    title: Runtime.exec/ProcessBuilder 执行外部命令
+    severity: high
+    category: 安全
+    applies_to: [".java"]
+    manual: true
+    layer: Service
+    check: 检查命令参数是否来自外部输入，是否做白名单和转义。
+    suggestion: 避免拼接命令；必须执行时使用参数数组和白名单。

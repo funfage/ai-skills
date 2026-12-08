@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""把单个 skill 打成平台可导入的 zip，并生成 sha256。"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import shutil
+import tempfile
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+from common import load_yaml
+
+INCLUDE = ["SKILL.md", "skill.yaml", "requirements.txt", "schema", "rules", "prompts", "scripts", "templates"]
+EXCLUDE_DIRS = {"__pycache__", ".pytest_cache", ".git"}
+EXCLUDE_SUFFIXES = {".pyc", ".pyo"}
+
+
+def _collect(skill_dir: Path) -> list[Path]:
+    files: list[Path] = []
+    for item in INCLUDE:
+        path = skill_dir / item
+        if path.is_file():
+            files.append(path)
+        elif path.is_dir():
+            for child in path.rglob("*"):
+                if child.is_file() and not any(part in EXCLUDE_DIRS for part in child.parts):
+                    if child.suffix not in EXCLUDE_SUFFIXES:
+                        files.append(child)
+    return sorted(set(files))
+
+
+def package(skill_dir: Path, out_dir: Path, version: str | None = None) -> tuple[Path, Path]:
+    skill_dir = skill_dir.expanduser().resolve()
+    out_dir = out_dir.expanduser().resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    meta = load_yaml(skill_dir / "skill.yaml")
+    name = str(meta.get("name") or skill_dir.name)
+    version = version or str(meta.get("version") or "0.0.0")
+
+    files = _collect(skill_dir)
+    if not files:
+        raise SystemExit(f"skill 目录没有可打包文件：{skill_dir}")
+
+    stage = Path(tempfile.mkdtemp(prefix=f"{name}-{version}-"))
+    try:
+        for source in files:
+            relative = source.relative_to(skill_dir)
+            target = stage / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+
+        manifest = {
+            "name": name,
+            "version": version,
+            "schema_version": str(meta.get("schema_version") or "1.0"),
+            "template_version": str(meta.get("template_version") or version),
+            "built_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "files": [str(path.relative_to(stage)) for path in sorted(stage.rglob("*")) if path.is_file()],
+        }
+        (stage / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        zip_path = out_dir / f"{name}-{version}.zip"
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for path in sorted(stage.rglob("*")):
+                if path.is_file():
+                    archive.write(path, path.relative_to(stage).as_posix())
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+    digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+    checksum_path = out_dir / f"{name}-{version}.sha256"
+    checksum_path.write_text(f"{digest}  {zip_path.name}\n", encoding="utf-8")
+    return zip_path, checksum_path
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="打包 code-review skill")
+    parser.add_argument("--skill-dir", default="skills/code-review")
+    parser.add_argument("--out-dir", default="dist")
+    parser.add_argument("--version", default=None)
+    parser.add_argument("--quiet", action="store_true")
+    args = parser.parse_args()
+
+    zip_path, checksum_path = package(Path(args.skill_dir), Path(args.out_dir), args.version)
+    if not args.quiet:
+        print(f"打包完成：{zip_path}")
+        print(f"校验文件：{checksum_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

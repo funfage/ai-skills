@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ meta.project }} 代码评审报告</title>
+  <style>{{ css|safe }}</style>
+</head>
+<body>
+<div class="page">
+  <header class="hero">
+    <div>
+      <p class="eyebrow">CODE REVIEW REPORT</p>
+      <h1>{{ meta.project }} 代码评审报告</h1>
+      <p class="meta">
+        {{ meta.base_ref }} ... {{ meta.head_ref }}
+        ｜ 提交 {{ meta.commits }} 个 ｜ 变更 {{ meta.changed_files }} 个文件
+        ｜ {{ meta.generated_at }}
+      </p>
+    </div>
+    <div class="conclusion">
+      <span class="label">评审结论</span>
+      <span class="value">{{ summary.conclusion }}</span>
+    </div>
+  </header>
+
+  <div class="cards">
+    <div class="card"><div class="k">问题总数</div><div class="v">{{ summary.total }}</div></div>
+    <div class="card"><div class="k">高危</div><div class="v high">{{ summary.high }}</div></div>
+    <div class="card"><div class="k">中危</div><div class="v medium">{{ summary.medium }}</div></div>
+    <div class="card"><div class="k">低危</div><div class="v low">{{ summary.low }}</div></div>
+    <div class="card"><div class="k">待确认</div><div class="v">{{ summary.pending }}</div></div>
+  </div>
+
+  <nav class="toc">
+    <a href="#scope">评审范围</a>
+    <a href="#findings">问题清单</a>
+    <a href="#impact">影响面</a>
+    <a href="#coverage">未覆盖与检查项</a>
+    <a href="#appendix">附录</a>
+  </nav>
+
+  <section id="scope">
+    <h2>评审范围</h2>
+    <table>
+      <tbody>
+        <tr><th>仓库</th><td>{{ meta.repo }}</td><th>评审模式</th><td>{{ meta.review_mode }}</td></tr>
+        <tr><th>base</th><td>{{ meta.base_ref }}</td><th>head</th><td>{{ meta.head_ref }}</td></tr>
+        <tr><th>merge-base</th><td>{{ meta.merge_base }}</td><th>变更文件</th><td>{{ meta.changed_files }}</td></tr>
+        <tr><th>skill 版本</th><td>{{ meta.skill_version }}</td><th>模板版本</th><td>{{ meta.template_version }}</td></tr>
+        <tr><th>排除项</th><td colspan="3">{{ meta.excluded|join("、") }}</td></tr>
+      </tbody>
+    </table>
+    {% if meta.notes %}
+      <h3>说明</h3>
+      {% for note in meta.notes %}<p class="note">{{ note }}</p>{% endfor %}
+    {% endif %}
+  </section>
+
+  <section id="findings">
+    <h2>问题清单</h2>
+    <div class="toolbar">
+      <select id="filter-severity" aria-label="按级别筛选">
+        <option value="">全部级别</option>
+        <option value="high">高</option>
+        <option value="medium">中</option>
+        <option value="low">低</option>
+      </select>
+      <select id="filter-category" aria-label="按类别筛选">
+        <option value="">全部类别</option>
+        {% for category in findings|map(attribute="category")|unique|sort %}
+          <option value="{{ category }}">{{ category }}</option>
+        {% endfor %}
+      </select>
+      <select id="filter-status" aria-label="按状态筛选">
+        <option value="">全部状态</option>
+        {% for status in findings|map(attribute="status")|unique|sort %}
+          <option value="{{ status }}">{{ status }}</option>
+        {% endfor %}
+      </select>
+      <input id="filter-keyword" type="search" placeholder="搜索文件、问题、建议..." aria-label="搜索">
+      <button id="print-btn" type="button">打印 / 导出 PDF</button>
+      <span class="count">显示 <strong id="visible-count">{{ findings|length }}</strong> / {{ findings|length }} 条</span>
+    </div>
+
+    {% if findings %}
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>级别</th>
+          <th>类别</th>
+          <th>位置</th>
+          <th>问题</th>
+          <th>建议</th>
+          <th>证据 / 影响</th>
+        </tr>
+      </thead>
+      <tbody id="findings-body">
+        {% for f in findings %}
+        <tr class="finding-row"
+            data-severity="{{ f.severity }}"
+            data-category="{{ f.category }}"
+            data-status="{{ f.status }}">
+          <td>{{ f.id }}</td>
+          <td><span class="badge sev-{{ f.severity }}">{{ f.severity|severity_label }}</span></td>
+          <td>{{ f.category }}</td>
+          <td class="location">{{ f.file }}:{{ f.line }}</td>
+          <td>{{ f.issue }}</td>
+          <td>{{ f.suggestion }}</td>
+          <td>
+            <details>
+              <summary>查看证据</summary>
+              <pre>{{ f.evidence or "未提供代码片段" }}</pre>
+              {% if f.impact %}<p class="muted"><strong>影响：</strong>{{ f.impact }}</p>{% endif %}
+              <p class="muted">
+                置信度：{{ f.confidence|confidence_label }}
+                {% if f.rule_id %}｜规则：{{ f.rule_id }}{% endif %}
+                ｜本次引入：{{ f.introduced_by_change|yes_no }}
+              </p>
+            </details>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+      <div class="empty">未发现规则或 AI 语义评审问题。</div>
+    {% endif %}
+  </section>
+
+  <section id="impact">
+    <h2>影响面</h2>
+    {% if impact %}
+    <table>
+      <thead><tr><th>类型</th><th>对象</th><th>影响说明</th><th>置信度</th><th>需确认</th></tr></thead>
+      <tbody>
+        {% for item in impact %}
+        <tr>
+          <td>{{ item.type }}</td>
+          <td>{{ item.object }}</td>
+          <td>{{ item.impact }}</td>
+          <td>{{ item.confidence|confidence_label }}</td>
+          <td>{{ item.needs_confirm|yes_no }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+      <div class="empty">本次未提供确定的影响面数据。跨仓调用、动态调用、运行时配置等见下一节。</div>
+    {% endif %}
+  </section>
+
+  <section id="coverage">
+    <h2>未覆盖与检查项</h2>
+    <h3>未覆盖 / 待确认</h3>
+    {% for item in uncovered %}
+      <p class="note"><strong>{{ item.item }}</strong>：{{ item.reason }}{% if item.action %}；建议：{{ item.action }}{% endif %}</p>
+    {% endfor %}
+
+    <h3>检查项</h3>
+    <table>
+      <thead><tr><th>层</th><th>检查项</th><th>结果</th><th>说明</th></tr></thead>
+      <tbody>
+        {% for item in checklist %}
+        <tr>
+          <td>{{ item.layer }}</td>
+          <td>{{ item.item }}</td>
+          <td>{{ item.result }}</td>
+          <td>{{ item.note }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  <section id="appendix">
+    <h2>附录</h2>
+    <p class="muted">生成工具：{{ meta.tool }}｜生成时间：{{ meta.generated_at }}</p>
+    <p class="muted">本报告由确定性规则和平台模型语义评审共同生成，最终结论需人工确认。</p>
+  </section>
+
+  <footer>
+    code-review skill {{ meta.skill_version }} ｜ template {{ meta.template_version }}
+  </footer>
+</div>
+
+<script>
+(function () {
+  const rows = Array.from(document.querySelectorAll("#findings-body .finding-row"));
+  if (!rows.length) return;
+
+  const severity = document.getElementById("filter-severity");
+  const category = document.getElementById("filter-category");
+  const status = document.getElementById("filter-status");
+  const keyword = document.getElementById("filter-keyword");
+  const visible = document.getElementById("visible-count");
+
+  function apply() {
+    const sev = severity.value;
+    const cat = category.value;
+    const st = status.value;
+    const kw = keyword.value.trim().toLowerCase();
+    let count = 0;
+
+    rows.forEach(function (row) {
+      const text = row.innerText.toLowerCase();
+      const ok = (!sev || row.dataset.severity === sev)
+        && (!cat || row.dataset.category === cat)
+        && (!st || row.dataset.status === st)
+        && (!kw || text.indexOf(kw) >= 0);
+      row.hidden = !ok;
+      if (ok) count += 1;
+    });
+    visible.textContent = String(count);
+  }
+
+  [severity, category, status, keyword].forEach(function (el) {
+    el.addEventListener("input", apply);
+    el.addEventListener("change", apply);
+  });
+  document.getElementById("print-btn").addEventListener("click", function () {
+    window.print();
+  });
+})();
+</script>
+</body>
+</html>

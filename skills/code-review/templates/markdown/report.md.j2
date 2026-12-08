@@ -1,0 +1,132 @@
+# {{ meta.project }} 代码评审报告
+
+> **结论：{{ summary.conclusion }}**
+>
+> 范围：`{{ meta.base_ref }}` ... `{{ meta.head_ref }}`　|　提交 {{ meta.commits }} 个　|　变更 {{ meta.changed_files }} 个文件
+>
+> 问题：{{ summary.total }} 条（高 {{ summary.high }} / 中 {{ summary.medium }} / 低 {{ summary.low }}）　|　生成时间：{{ meta.generated_at }}
+
+## 1. 评审结论
+
+{% if summary.high > 0 -%}
+本次变更存在 **{{ summary.high }} 个高危问题**，建议先处理高危项再提测或合并。
+{% elif summary.medium > 0 -%}
+本次变更存在 **{{ summary.medium }} 个中危问题**，建议修复后再合并。
+{% elif summary.low > 0 -%}
+未发现高危/中危问题，有 {{ summary.low }} 个低危优化项，可按排期处理。
+{% else -%}
+未发现需要阻断合并的问题。
+{% endif %}
+
+- 已确认：{{ summary.confirmed }} 条
+- 待确认：{{ summary.pending }} 条
+
+## 2. 评审范围
+
+| 项目 | 内容 |
+|---|---|
+| 仓库 | `{{ meta.repo }}` |
+| base | `{{ meta.base_ref }}` |
+| head | `{{ meta.head_ref }}` |
+| merge-base | `{{ meta.merge_base }}` |
+| 提交数 | {{ meta.commits }} |
+| 变更文件 | {{ meta.changed_files }} |
+| 评审模式 | {{ meta.review_mode }} |
+| skill 版本 | {{ meta.skill_version }} |
+| 模板版本 | {{ meta.template_version }} |
+
+排除项：{% for item in meta.excluded %}`{{ item }}`{% if not loop.last %}、{% endif %}{% endfor %}
+
+{% if meta.notes %}
+### 说明
+
+{% for note in meta.notes -%}
+- {{ note }}
+{% endfor %}
+{% endif %}
+
+## 3. 结果概览
+
+| 级别 | 数量 |
+|---|---:|
+| 高 | {{ summary.high }} |
+| 中 | {{ summary.medium }} |
+| 低 | {{ summary.low }} |
+| 合计 | {{ summary.total }} |
+
+## 4. 问题清单
+
+{% if findings %}
+| ID | 级别 | 类别 | 位置 | 问题 | 建议 |
+|---|---|---|---|---|---|
+{% for f in findings -%}
+| {{ f.id }} | {{ f.severity|severity_label }} | {{ f.category|md_cell }} | `{{ f.file }}:{{ f.line }}` | {{ f.issue|md_cell }} | {{ f.suggestion|md_cell }} |
+{% endfor %}
+{% else -%}
+未发现规则或 AI 语义评审问题。
+{% endif %}
+
+## 5. 重点问题
+
+{% set key_findings = findings | selectattr("severity", "in", ["high", "medium"]) | list -%}
+{% if key_findings %}
+{% for f in key_findings -%}
+### {{ f.id }}　{{ f.issue }}
+
+- **级别**：{{ f.severity|severity_label }}
+- **类别**：{{ f.category }}
+- **位置**：`{{ f.file }}:{{ f.line }}`
+- **本次引入**：{{ f.introduced_by_change|yes_no }}
+- **置信度**：{{ f.confidence|confidence_label }}
+- **规则**：{{ f.rule_id or "-" }}
+
+**证据**
+
+```text
+{{ f.evidence or "未提供代码片段" }}
+```
+
+**影响**
+
+{{ f.impact or "未说明" }}
+
+**建议**
+
+{{ f.suggestion }}
+
+{% endfor %}
+{% else -%}
+无高危/中危问题。
+{% endif %}
+
+## 6. 影响面
+
+{% if impact %}
+| 类型 | 对象 | 影响说明 | 置信度 | 需确认 |
+|---|---|---|---|---|
+{% for item in impact -%}
+| {{ item.type|md_cell }} | {{ item.object|md_cell }} | {{ item.impact|md_cell }} | {{ item.confidence|confidence_label }} | {{ item.needs_confirm|yes_no }} |
+{% endfor %}
+{% else -%}
+本次未提供确定的影响面数据。跨仓调用、动态调用、运行时配置等见下一节。
+{% endif %}
+
+## 7. 未覆盖与待确认
+
+{% for item in uncovered -%}
+- **{{ item.item }}**：{{ item.reason or "未说明" }}{% if item.action %}；建议：{{ item.action }}{% endif %}
+{% endfor %}
+
+## 8. 检查项
+
+| 层 | 检查项 | 结果 | 说明 |
+|---|---|---|---|
+{% for item in checklist -%}
+| {{ item.layer }} | {{ item.item|md_cell }} | {{ item.result }} | {{ item.note|md_cell }} |
+{% endfor %}
+
+## 附录
+
+- 生成工具：{{ meta.tool }}
+- 生成时间：{{ meta.generated_at }}
+- 说明：本报告由规则检查和平台模型语义评审共同生成，最终结论需人工确认。

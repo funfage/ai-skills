@@ -1,0 +1,53 @@
+name: code-review
+version: 1.0.0
+description: 基于 git diff 的 Java/Spring/MyBatis 代码评审，输出 Markdown、Excel、HTML。
+runtime: python3
+schema_version: "1.0"
+template_version: 1.0.0
+dependencies:
+  - openpyxl>=3.1
+  - jinja2>=3.1
+  - PyYAML>=6.0
+inputs:
+  repo_path:
+    type: string
+    required: true
+    description: Java 项目根目录
+  base_ref:
+    type: string
+    default: origin/master
+    description: 对比基线分支或提交
+  head_ref:
+    type: string
+    default: HEAD
+    description: 当前开发分支或提交
+  formats:
+    type: array
+    default: [md, xlsx, html]
+    description: 输出格式
+  focus:
+    type: array
+    default: []
+    description: 评审重点
+  project_name:
+    type: string
+    required: false
+    description: 报告中的项目名
+  ai_findings:
+    type: string
+    required: false
+    description: 平台模型产出的语义评审结果 JSON
+outputs:
+  - findings.json
+  - review-report.md
+  - review-findings.xlsx
+  - review-report.html
+  - change-context.json
+  - diff.patch
+  - manifest.json
+permissions:
+  filesystem: write
+entrypoints:
+  review: python3 scripts/review.py
+  preflight: python3 scripts/preflight.py
+  package: python3 scripts/package_skill.py

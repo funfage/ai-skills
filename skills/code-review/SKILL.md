@@ -1,0 +1,174 @@
+# code-review
+
+## 一句话说明
+
+对当前开发分支相对基线分支的变更做代码评审，输出 Markdown、Excel、HTML 三种报告。
+
+## 何时使用
+
+- 提测前自检；
+- MR/PR 评审；
+- 重构、迁移、双轨并行后的回归检查；
+- 需要快速判断一批变更的影响范围和风险时。
+
+## 不适用
+
+- 全仓库无差别扫描；
+- 自动修改业务代码；
+- 运行时故障定位、性能压测；
+- 没有代码、只有需求文档的场景。
+
+## 输入
+
+| 参数 | 必填 | 默认 | 说明 |
+|---|---|---|---|
+| repo_path | 是 | 当前目录 | Java 项目根目录 |
+| base_ref | 否 | origin/master | 对比基线，如 origin/master、origin/release/1.2 |
+| head_ref | 否 | HEAD | 当前开发分支或提交 |
+| formats | 否 | md,xlsx,html | 输出格式 |
+| focus | 否 | - | 重点：transaction,null,concurrency,sql,security |
+| project_name | 否 | 仓库目录名 | 报告中的项目名 |
+| ai_findings | 否 | - | 平台模型产出的语义评审结果 JSON |
+
+## 前置检查
+
+1. 检查 `.git` 和 `git` 命令；
+2. 检查 `base_ref`、`head_ref` 是否存在；
+3. 计算 `git merge-base`；
+4. 检查是否浅克隆；
+5. 检查工作区是否有未提交修改；
+6. 排除 `target/`、`build/`、`dist/`、`*.lock`、`generated/` 等非业务文件。
+
+任一硬性条件不满足时停止评审，并说明原因，不要猜测分支。
+
+## 执行流程
+
+### 1. 预检
+
+```bash
+python3 scripts/preflight.py --repo <repo> --base <base> --head <head>
+```
+
+### 2. 收集变更
+
+```bash
+python3 scripts/review.py \
+  --repo <repo> \
+  --base <base> \
+  --head <head> \
+  --out review-output
+```
+
+`review.py` 会生成 `change-context.json`、`diff.patch`、规则检查结果 `findings.json`，并渲染三种报告。
+
+### 3. 规则检查
+
+先执行确定性规则，覆盖：
+
+- Java/Spring：异常处理、日志、字符串比较、日期格式、线程休眠、静态可变集合、事务/异步自调用；
+- MyBatis/SQL：`${}` 注入、`SELECT *`、前导通配符、无列名 INSERT、无 WHERE 更新/删除；
+- 安全：硬编码密钥、弱哈希、随机数、敏感日志、信任所有证书、SQL 拼接、反序列化、跨域通配。
+
+规则结果必须带文件、行号、代码证据；没有证据的规则命中不进入正式清单。
+
+### 4. AI 语义评审
+
+平台模型按以下提示词分轮评审：
+
+- `prompts/controller.md`：入口参数、校验、权限、幂等、异常、响应包装；
+- `prompts/service.md`：事务、并发、空指针、token、加解密、外部调用、日志脱敏；
+- `prompts/sql.md`：索引、查询条件、分页、N+1、锁、字段类型；
+- `prompts/cross-cutting.md`：安全、兼容性、配置、资源泄漏、可观测性。
+
+每轮只给该层相关文件和检查清单，不给全仓库。模型输出 `ai-findings.json`，字段遵循 `schema/report.schema.json` 中的 `findings`。
+
+### 5. 合并与渲染
+
+```bash
+python3 scripts/review.py \
+  --repo <repo> \
+  --base <base> \
+  --head <head> \
+  --ai-findings ai-findings.json \
+  --out review-output
+```
+
+合并规则：
+
+- 以“文件 + 行号 + 类别 + 问题”去重；
+- 同一问题同时被规则和 AI 命中时，保留证据更完整的一条；
+- 只报本次变更引入的问题；历史遗留问题标记 `introduced_by_change=false`；
+- 无法确认的内容进入 `uncovered`，不进入正式问题清单。
+
+### 6. 输出
+
+```text
+review-output/
+  findings.json           # 单一数据源
+  review-report.md        # 阅读、PR 评论
+  review-findings.xlsx    # 跟踪、筛选、分派
+  review-report.html      # 展示、打印
+  change-context.json     # 变更上下文
+  diff.patch              # 原始 diff
+  manifest.json           # 版本与生成信息
+```
+
+## 输出要求
+
+### Markdown
+
+- 结论、范围、统计、问题清单、重点问题、影响面、未覆盖、附录；
+- 问题位置使用 `文件:行号`；
+- 长证据放在重点问题，表格保持可读。
+
+### Excel
+
+- 概览、问题清单、重点问题、影响面、未覆盖与检查项；
+- 列宽、框线、表头底色、自动换行、冻结首行、筛选、条件格式、数据验证、打印设置全部由 `templates/excel/excel_style.yaml` 控制；
+- 一条问题一行，不合并单元格；
+- 代码证据只放短片段，完整内容见 Markdown。
+
+### HTML
+
+- 单文件、自包含，不依赖 CDN；
+- 顶部摘要卡、左侧目录、级别/类别/状态筛选；
+- 代码片段做 HTML 转义；
+- 带 `@media print`，可直接浏览器打印。
+
+## 边界
+
+- **不自动改代码**：只给建议和证据，修改由人决定；
+- **不虚构证据**：行号必须能在 head 版本定位，代码片段必须能匹配；
+- **不把历史问题算到本次变更**：必须标记是否本次引入；
+- **不夸大影响面**：区分“已确认影响”和“疑似影响”；
+- **不替代测试**：没有编译、单测、静态扫描时，标记“未验证”。
+
+## 失败与降级
+
+| 情况 | 行为 |
+|---|---|
+| 没有 `.git` 或 git 不可用 | 停止，提示改用预生成的 diff/review bundle |
+| 浅克隆 | 提示 `git fetch --unshallow`，否则只做文件级检查 |
+| base/head 不存在 | 停止，列出可用分支 |
+| diff 过大 | 按模块/目录分片，先评审高风险模块 |
+| openpyxl 不可用 | 输出 CSV，提示安装依赖 |
+| Jinja2 不可用 | 输出纯文本 Markdown，HTML 跳过 |
+| 没有 AI 语义评审 | 只输出规则检查结果，并标记“语义评审未执行” |
+
+## 示例
+
+```bash
+python3 scripts/review.py \
+  --repo ~/Workspace/projects/java-exam \
+  --base origin/master \
+  --head HEAD \
+  --formats md,xlsx,html \
+  --out review-output \
+  --project-name java-exam
+```
+
+## 版本
+
+- skill：1.0.0
+- schema：1.0
+- 模板：1.0.0
