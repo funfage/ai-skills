@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.2
+
+- 用两个金融开源仓库做案例校准：banking-microservices（130 个 Java 文件）、e-wallet（65 个）；
+- 转账提交端到端评审从 4 条降到 2 条，保留的 2 条均为跨服务双写缺少事务/补偿；
+- 方法声明行不再作为业务写操作证据；
+- `BA-002` 限定转账、记账、结算等方法，并排除 Controller；
+- `BA-001` 排除 Optional 分支中的互斥写入；
+- `SQL-001` 排除 `@Value`、`@ConfigurationProperties` 等配置注解，避免把 `${}` 配置占位符当成 SQL 拼接；
+- 新增 `exclude_pattern` 规则字段。
+
 ## 1.2.1
 
 - 用 java-exam 全量 38 个 Java 文件做真实仓库校准，新规则误报从 17 条降到 2 条；

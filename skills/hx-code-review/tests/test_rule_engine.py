@@ -308,6 +308,109 @@ class RuleEngineTest(unittest.TestCase):
             findings = scan(repo, context, ROOT / "rules")
             self.assertNotIn("BA-001", {f["rule_id"] for f in findings})
 
+    def test_method_declaration_is_not_reported_as_business_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/AccountService.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class AccountService {",
+                        "  public void updateAccount(String id) {",
+                        "    accountRepository.save(new Account());",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            rule_dir = repo / "rules"
+            rule_dir.mkdir()
+            (rule_dir / "test.yaml").write_text(
+                "version: 1\n"
+                "rules:\n"
+                "  - id: TEST-DECL\n"
+                "    title: 方法声明不应作为业务写操作\n"
+                "    severity: low\n"
+                "    category: 测试\n"
+                "    applies_to: [\".java\"]\n"
+                "    scope: method\n"
+                "    method_name: '(?i)update'\n"
+                "    pattern: 'update\\w*\\s*\\('\n"
+                "    enabled: true\n",
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/AccountService.java",
+                        "added_lines": list(range(1, 6)),
+                    }
+                ]
+            }
+            findings = scan(repo, context, rule_dir)
+            self.assertEqual([f for f in findings if f["rule_id"] == "TEST-DECL"], [])
+
+    def test_controller_is_not_reported_by_accounting_idempotency_rule(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/AccountController.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "@RestController",
+                        "public class AccountController {",
+                        "  public void updateAccountStatus(String id) {",
+                        "    accountService.updateStatus(id);",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/AccountController.java",
+                        "added_lines": list(range(1, 7)),
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules")
+            self.assertNotIn("BA-002", {f["rule_id"] for f in findings})
+
+    def test_optional_branches_are_not_multiple_writes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/SequenceService.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class SequenceService {",
+                        "  public Long next() {",
+                        "    return sequenceRepository.findById(1L)",
+                        "        .map(sequence -> sequenceRepository.save(sequence))",
+                        "        .orElseGet(() -> sequenceRepository.save(new Sequence()));",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/SequenceService.java",
+                        "added_lines": list(range(1, 8)),
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules")
+            self.assertNotIn("BA-001", {f["rule_id"] for f in findings})
+
     def test_distributed_lock_rule(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -420,6 +523,37 @@ class RuleEngineTest(unittest.TestCase):
             self.assertIn("MS-021", rule_ids)
             ms021_lines = [f["line"] for f in findings if f["rule_id"] == "MS-021"]
             self.assertEqual(ms021_lines, [9])
+
+    def test_sql_rule_ignores_value_annotations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/Config.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class Config {",
+                        "  @Value(\"${spring.application.ok}\")",
+                        "  private String ok;",
+                        "  public String sql(String id) {",
+                        "    return \"select * from t where id = ${id}\";",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/Config.java",
+                        "added_lines": list(range(1, 8)),
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules")
+            sql001_lines = [f["line"] for f in findings if f["rule_id"] == "SQL-001"]
+            self.assertEqual(sql001_lines, [5])
 
 
 if __name__ == "__main__":

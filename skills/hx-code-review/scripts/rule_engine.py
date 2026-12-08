@@ -260,8 +260,10 @@ def scan(repo: Path, context: dict[str, Any], rule_dir: Path) -> list[dict[str, 
             near_pattern = rule.get("near_pattern")
             near_lines = int(rule.get("near_lines", 5) or 5)
             absent_pattern = rule.get("absent_pattern")
+            exclude_pattern = rule.get("exclude_pattern")
             near_regex = re.compile(near_pattern) if near_pattern else None
             absent_regex = re.compile(absent_pattern) if absent_pattern else None
+            exclude_regex = re.compile(exclude_pattern) if exclude_pattern else None
             scope = str(rule.get("scope") or "auto").lower()
             min_occurrences = int(rule.get("min_occurrences", 0) or 0)
             hit_lines: list[int] = []
@@ -276,7 +278,11 @@ def scan(repo: Path, context: dict[str, Any], rule_dir: Path) -> list[dict[str, 
                     if not method:
                         continue
                     body = lines[method["decl_line"]:method["end_line"]]
-                    if sum(1 for item in body if regex.search(item)) < min_occurrences:
+                    count = sum(
+                        1 for item in body
+                        if regex.search(item) and not (exclude_regex and exclude_regex.search(item))
+                    )
+                    if count < min_occurrences:
                         continue
 
                 if method:
@@ -288,8 +294,12 @@ def scan(repo: Path, context: dict[str, Any], rule_dir: Path) -> list[dict[str, 
                 start = max(window_start, line_no - context_lines)
                 end = min(window_end, line_no + context_lines)
                 for candidate in range(start, end + 1):
+                    if method and candidate == method["decl_line"] and not rule.get("include_declaration"):
+                        continue
                     text = lines[candidate - 1]
                     if not regex.search(text):
+                        continue
+                    if exclude_regex and exclude_regex.search(text):
                         continue
                     if method:
                         near_start, near_end = method["start_line"], method["end_line"]

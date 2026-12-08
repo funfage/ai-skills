@@ -8,10 +8,11 @@ rules:
     scope: method
     pattern: '(?:insert|update|delete|save|batchUpdate|reduce|increase|release|lock)\w*\s*\('
     min_occurrences: 2
+    exclude_pattern: '\.map\s*\(|orElseGet|orElseThrow|ifPresent'
     method_annotations_absent: ["Transactional"]
-    message: 同一方法内存在多次写操作，但方法或类上没有 @Transactional。
-    impact: 部分写成功、部分失败时数据不一致，账务和业务状态可能错位。
-    suggestion: 在 public 业务方法或类上声明事务，明确 rollbackFor；避免同类自调用导致事务失效。
+    message: 同一方法内存在多次写操作（含远程调用），但方法或类上没有 @Transactional。
+    impact: 本地写与远程调用不一致时可能出现部分成功，账务和业务状态错位。
+    suggestion: 本地多写使用事务；跨服务调用补充补偿、对账或事务消息，避免只靠本地事务。
     confidence: medium
     enabled: true
 
@@ -21,8 +22,9 @@ rules:
     category: 账务一致性
     applies_to: [".java"]
     scope: method
-    method_name: '(?i)(account|ledger|voucher|posting|settle|repay|transfer|recon)'
-    pattern: '(?:insert|update|save)\w*\s*\('
+    method_name: '(?i)(transfer|posting|settle|repay|recon|voucher|ledger)'
+    method_annotations_absent: ["RestController", "Controller"]
+    pattern: '(?:insert|save)\w*\s*\('
     absent_pattern: '(?i)(idempot|requestId|bizNo|serialNo|txnNo|unique|lock)'
     message: 账务类方法执行写操作，但方法内没有看到幂等键、唯一约束或锁。
     impact: 重复请求、消息重投或人工重试可能造成重复记账。

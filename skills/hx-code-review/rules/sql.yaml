@@ -6,6 +6,7 @@ rules:
     category: SQL注入
     applies_to: [".xml", ".java"]
     pattern: '\$\{'
+    exclude_pattern: '@Value|@ConfigurationProperties|@PropertySource|@ConditionalOnProperty'
     message: ${} 是字符串直接拼接，存在 SQL 注入风险。
     impact: 可被构造参数注入任意 SQL。
     suggestion: 改为 #{} 预编译参数；必须动态拼接时使用白名单校验。

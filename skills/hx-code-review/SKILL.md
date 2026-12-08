@@ -1,7 +1,7 @@
 ---
 name: hx-code-review
 description: 基于 git diff 的 Java/Spring/MyBatis 代码评审，输出 Markdown、Excel、HTML。
-version: 1.2.1
+version: 1.2.2
 schema_version: "1.0"
 template_version: 1.0.0
 runtime: python3
@@ -93,7 +93,7 @@ python3 scripts/review.py \
 - MyBatis/SQL：`${}` 注入、`SELECT *`、前导通配符、无列名 INSERT、无 WHERE 更新/删除；
 - 安全：硬编码密钥、弱哈希、随机数、敏感日志、信任所有证书、SQL 拼接、反序列化、跨域通配。
 
-规则字段支持 `scope: method`、`method_name`、`method_annotations_present`、`method_annotations_absent`、`min_occurrences`，用于在方法级判断事务、幂等和注解。
+规则字段支持 `scope: method`、`method_name`、`method_annotations_present`、`method_annotations_absent`、`min_occurrences`、`exclude_pattern`，用于在方法级判断事务、幂等和注解。
 
 注释行默认跳过，避免示例地址和注释代码造成误报。规则结果必须带文件、行号、代码证据；没有证据的规则命中不进入正式清单。
 
@@ -197,6 +197,6 @@ python3 scripts/review.py \
 
 ## 版本
 
-- skill：1.2.1
+- skill：1.2.2
 - schema：1.0
 - 模板：1.0.0

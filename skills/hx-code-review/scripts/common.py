@@ -12,7 +12,7 @@ from typing import Any, Iterable
 
 import yaml
 
-SKILL_VERSION = "1.2.1"
+SKILL_VERSION = "1.2.2"
 TEMPLATE_VERSION = "1.0.0"
 SCHEMA_VERSION = "1.0"
 
