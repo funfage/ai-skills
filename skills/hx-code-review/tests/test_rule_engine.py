@@ -48,6 +48,36 @@ class RuleEngineTest(unittest.TestCase):
             self.assertIn("JS-002", rule_ids)
             self.assertTrue(all(f["file"].endswith("Demo.java") for f in findings))
 
+    def test_loop_write_rule_hits_added_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/StockService.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class StockService {",
+                        "  public void reduce(List<Item> items) {",
+                        "    for (Item item : items) {",
+                        "      stockMapper.reduceSkuStock(item.getId(), item.getQuantity());",
+                        "    }",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/StockService.java",
+                        "added_lines": [3, 4],
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules")
+            self.assertIn("JS-018", {f["rule_id"] for f in findings})
+
     def test_test_paths_are_skipped(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)

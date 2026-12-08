@@ -80,14 +80,27 @@ def scan(repo: Path, context: dict[str, Any], rule_dir: Path) -> list[dict[str, 
                 continue
 
             context_lines = int(rule.get("context_lines", 0) or 0)
+            near_pattern = rule.get("near_pattern")
+            near_lines = int(rule.get("near_lines", 5) or 5)
+            absent_pattern = rule.get("absent_pattern")
+            near_regex = re.compile(near_pattern) if near_pattern else None
+            absent_regex = re.compile(absent_pattern) if absent_pattern else None
             hit_lines: list[int] = []
             for line_no in sorted(added):
                 start = max(1, line_no - context_lines)
                 end = min(len(lines), line_no + context_lines)
                 for candidate in range(start, end + 1):
                     text = lines[candidate - 1]
-                    if regex.search(text):
-                        hit_lines.append(candidate)
+                    if not regex.search(text):
+                        continue
+                    near_start = max(1, candidate - near_lines)
+                    near_end = min(len(lines), candidate + near_lines)
+                    window = lines[near_start - 1:near_end]
+                    if near_regex and not any(near_regex.search(item) for item in window):
+                        continue
+                    if absent_regex and any(absent_regex.search(item) for item in window):
+                        continue
+                    hit_lines.append(candidate)
 
             # 同一规则、同一文件最多保留 5 条，避免刷屏
             for line_no in sorted(set(hit_lines))[:5]:

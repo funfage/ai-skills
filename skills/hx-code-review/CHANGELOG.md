@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.2
+
+- 用 `macrozheng/mall` 两个真实变更校准规则；
+- 新增 JS-018 循环内逐条写库规则；
+- 新增 JS-019/JS-020/JS-021 事务、幂等、接口事务注解人工检查项；
+- 规则引擎支持 near_pattern / near_lines / absent_pattern 上下文判断；
+- 补充 Service、SQL、跨切面提示词。
+
 ## 1.0.1
 
 - 适配平台只识别 SKILL.md 的要求；

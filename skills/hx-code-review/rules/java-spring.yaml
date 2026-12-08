@@ -185,3 +185,47 @@ rules:
     layer: Service
     check: 检查事件监听是否依赖事务提交后的数据；必要时使用 @TransactionalEventListener。
     suggestion: 明确 AFTER_COMMIT/REQUIRES_NEW 等传播行为。
+
+  - id: JS-018
+    title: 循环内逐条数据库写操作
+    severity: medium
+    category: 事务
+    applies_to: [".java"]
+    pattern: 'for\s*\('
+    near_pattern: '(?:update|insert|delete|reduce|release|lock)\w*\s*\('
+    near_lines: 10
+    message: 循环内逐条执行写库，可能产生 N 次数据库调用，且部分成功时缺少明确的事务边界。
+    impact: 数据可能部分成功、部分失败；高并发下数据库压力明显增大。
+    suggestion: 确认方法处于同一事务；能批量则改为批量 SQL，不能批量则补充失败补偿和影响行数校验。
+    confidence: medium
+    enabled: true
+
+  - id: JS-019
+    title: 多写操作缺少事务边界
+    severity: high
+    category: 事务
+    applies_to: [".java"]
+    manual: true
+    layer: Service
+    check: 检查一次业务操作中是否存在多个写库动作（更新订单、扣库存、释放库存、写流水等），是否在同一事务内；异常时是否能整体回滚。
+    suggestion: 在 public 业务方法上使用 @Transactional，明确 rollbackFor；避免同类自调用导致事务失效。
+
+  - id: JS-020
+    title: 支付/库存状态变更缺少幂等
+    severity: high
+    category: 数据一致性
+    applies_to: [".java"]
+    manual: true
+    layer: Service
+    check: 检查支付回调、库存扣减/释放等操作是否可重复执行；是否依赖状态条件、唯一键、幂等表或分布式锁。
+    suggestion: 用状态条件更新 + 影响行数判断，或增加幂等键/唯一约束，避免重复扣减或重复释放。
+
+  - id: JS-021
+    title: "@Transactional 只标在接口"
+    severity: medium
+    category: 事务
+    applies_to: [".java"]
+    manual: true
+    layer: Service
+    check: 检查 @Transactional 是否只写在接口方法上；实现类、自调用和代理方式可能导致事务不生效。
+    suggestion: 优先在实现类 public 方法上标注，并验证代理是否生效。

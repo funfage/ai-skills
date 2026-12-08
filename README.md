@@ -65,14 +65,17 @@ impact-output/
   diff.patch
 ```
 
-三种报告格式共用结构化 JSON，避免数字和结论不一致。影响范围分析的真实变更校准记录见 `skills/hx-impact-analysis/docs/calibration-mall.md`。
+三种报告格式共用结构化 JSON，避免数字和结论不一致。真实变更校准记录：
+
+- 代码评审：`skills/hx-code-review/docs/calibration-mall.md`
+- 影响范围分析：`skills/hx-impact-analysis/docs/calibration-mall.md`
 
 ## Skill 发布
 
 每个 skill 独立版本、独立 tag：
 
 ```bash
-make release SKILL=hx-code-review VERSION=1.0.1
+make release SKILL=hx-code-review VERSION=1.0.2
 make release SKILL=hx-impact-analysis VERSION=0.1.0
 ```
 
