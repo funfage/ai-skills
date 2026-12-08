@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "code-review report",
+  "title": "hx-code-review report",
   "type": "object",
   "required": ["meta", "summary", "findings"],
   "properties": {

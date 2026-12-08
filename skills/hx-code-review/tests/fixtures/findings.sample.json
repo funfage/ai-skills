@@ -13,7 +13,7 @@
     "template_version": "1.0.0",
     "review_mode": "branch",
     "excluded": ["target/**", "generated/**", "*.lock"],
-    "tool": "code-review 1.0.0",
+    "tool": "hx-code-review 1.0.0",
     "notes": ["示例数据，用于验证三种报告模板"]
   },
   "summary": {

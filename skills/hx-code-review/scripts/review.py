@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""code-review 主入口：预检、收集 diff、规则检查、合并 AI 结果、渲染报告。"""
+"""hx-code-review 主入口：预检、收集 diff、规则检查、合并 AI 结果、渲染报告。"""
 from __future__ import annotations
 
 import argparse
@@ -97,7 +97,7 @@ def _uncovered_items(raw: list) -> list[dict]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="code-review：基于分支 diff 的代码评审")
+    parser = argparse.ArgumentParser(description="hx-code-review：基于分支 diff 的代码评审")
     parser.add_argument("--repo", default=".", help="代码仓库目录")
     parser.add_argument("--base", default=None, help="基线分支，默认 origin/master")
     parser.add_argument("--head", default="HEAD", help="当前分支或提交")
@@ -186,7 +186,7 @@ def main() -> int:
                 "template_version": str(skill_meta.get("template_version") or TEMPLATE_VERSION),
                 "review_mode": "branch",
                 "excluded": excludes,
-                "tool": f"code-review {SKILL_VERSION}",
+                "tool": f"hx-code-review {SKILL_VERSION}",
                 "notes": notes,
             },
             "summary": summary,
@@ -228,7 +228,7 @@ def main() -> int:
                 render_errors.append(f"{fmt} 渲染失败：{exc}")
 
         manifest = {
-            "skill": "code-review",
+            "skill": "hx-code-review",
             "skill_version": SKILL_VERSION,
             "schema_version": SCHEMA_VERSION,
             "template_version": TEMPLATE_VERSION,

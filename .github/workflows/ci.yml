@@ -16,17 +16,17 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r skills/code-review/requirements.txt
+          python -m pip install -r skills/hx-code-review/requirements.txt
       - name: Compile
-        run: python -m compileall -q skills/code-review/scripts
+        run: python -m compileall -q skills/hx-code-review/scripts
       - name: Test
-        run: python -m unittest discover -s skills/code-review/tests -p 'test_*.py' -v
+        run: python -m unittest discover -s skills/hx-code-review/tests -p 'test_*.py' -v
       - name: Package
         run: |
-          python skills/code-review/scripts/package_skill.py \
-            --skill-dir skills/code-review \
+          python skills/hx-code-review/scripts/package_skill.py \
+            --skill-dir skills/hx-code-review \
             --out-dir dist
       - uses: actions/upload-artifact@v4
         with:
-          name: code-review-skill
+          name: hx-code-review-skill
           path: dist/

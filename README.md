@@ -6,7 +6,7 @@
 
 ```text
 skills/
-  code-review/          代码评审 skill
+  hx-code-review/          代码评审 skill
 shared/                 公共脚本、模板和文档
 scripts/                仓库级校验与打包入口
 .github/workflows/      CI
@@ -17,16 +17,16 @@ scripts/                仓库级校验与打包入口
 ```bash
 cd ~/Workspace/projects/ai-skills
 python3.12 -m venv .venv
-.venv/bin/pip install -r skills/code-review/requirements.txt
+.venv/bin/pip install -r skills/hx-code-review/requirements.txt
 
 # 校验并跑测试
 make test
 
-# 打包 code-review
-make package SKILL=code-review
+# 打包 hx-code-review
+make package SKILL=hx-code-review
 
 # 在目标仓库上运行
-.venv/bin/python skills/code-review/scripts/review.py \
+.venv/bin/python skills/hx-code-review/scripts/review.py \
   --repo /path/to/java-project \
   --base origin/master \
   --head HEAD \
@@ -54,7 +54,7 @@ review-output/
 每个 skill 独立版本、独立 tag：
 
 ```bash
-make release SKILL=code-review VERSION=1.0.0
+make release SKILL=hx-code-review VERSION=1.0.0
 ```
 
 发布流程见 `shared/docs/release.md`。

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""code-review skill 公共工具。"""
+"""hx-code-review skill 公共工具。"""
 from __future__ import annotations
 
 import fnmatch
@@ -424,4 +424,4 @@ def read_skill_meta(skill_dir: Path) -> dict[str, Any]:
     meta_path = skill_dir / "skill.yaml"
     if meta_path.exists():
         return load_yaml(meta_path)
-    return {"name": "code-review", "version": SKILL_VERSION}
+    return {"name": "hx-code-review", "version": SKILL_VERSION}

@@ -81,8 +81,8 @@ def package(skill_dir: Path, out_dir: Path, version: str | None = None) -> tuple
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="打包 code-review skill")
-    parser.add_argument("--skill-dir", default="skills/code-review")
+    parser = argparse.ArgumentParser(description="打包 hx-code-review skill")
+    parser.add_argument("--skill-dir", default="skills/hx-code-review")
     parser.add_argument("--out-dir", default="dist")
     parser.add_argument("--version", default=None)
     parser.add_argument("--quiet", action="store_true")

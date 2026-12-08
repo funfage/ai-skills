@@ -78,7 +78,7 @@ def preflight(repo: Path, base_ref: str | None = None, head_ref: str = "HEAD") -
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="code-review 前置检查")
+    parser = argparse.ArgumentParser(description="hx-code-review 前置检查")
     parser.add_argument("--repo", default=".", help="代码仓库目录")
     parser.add_argument("--base", default=None, help="基线分支，默认 origin/master")
     parser.add_argument("--head", default="HEAD", help="当前分支或提交")

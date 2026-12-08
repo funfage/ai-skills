@@ -1,4 +1,4 @@
-name: code-review
+name: hx-code-review
 version: 1.0.0
 description: 基于 git diff 的 Java/Spring/MyBatis 代码评审，输出 Markdown、Excel、HTML。
 runtime: python3
