@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- 新增 Java 类型关系解析：`extends`、`implements`、抽象类、抽象方法、接口方法和接口实现列表；
+- `flow-compare.json` 新增 `type_relations` 字段，按新旧两侧输出类型关系和关键方法签名；
+- 新增 `flow-compare-ai-context.md`，只包含类型关系、接口实现和关键方法签名，供 AI 判断复用性、扩展性和设计模式；
+- 新增测试：接口定义、`implements` 关系和 AI 上下文渲染。
+
 ## 0.2.4
 
 - 修复 HTML 报告表格错位：长文件路径挤压“类型/说明”列导致逐字换行；

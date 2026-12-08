@@ -1,9 +1,9 @@
 ---
 name: hx-impact-analysis
 description: 分析 Java/Spring/MyBatis 变更的影响范围，也支持同仓库并存的新旧流程对比，输出受影响入口、调用方、数据、配置和回归范围。
-version: 0.2.4
+version: 0.3.0
 schema_version: "1.0"
-template_version: 0.2.4
+template_version: 0.3.0
 runtime: python3
 dependencies:
   - openpyxl>=3.1
@@ -127,9 +127,11 @@ python3.12 scripts/analyze.py \
 3. 计算仅旧有、仅新有、同名不同；
 4. 检测共享表、配置键、MQ、出口和公共类，标记并存风险；
 5. 按 `dimensions` 输出每个维度的结构差异与证据；
-6. 生成旧流程链路、新流程链路和共享依赖三张 Mermaid 图（Markdown 代码块 / HTML 内嵌渲染）。
+6. 解析类型声明，提取 `extends` / `implements`、抽象方法、接口方法和接口实现列表，写入 `type_relations`；
+7. 生成旧流程链路、新流程链路和共享依赖三张 Mermaid 图（Markdown 代码块 / HTML 内嵌渲染）；
+8. 生成 `flow-compare-ai-context.md`：只包含类型关系、接口实现和关键方法签名，供 AI 判断复用性、扩展性和设计模式。
 
-工具只给结构差异和证据；是否语义等价、是否遗漏业务规则，由模型按 `prompts/flow-compare.md` 基于 `flow-compare.json` 判断，无法确认的进入“未覆盖”。
+工具只给结构差异和证据；是否语义等价、是否遗漏业务规则，由模型按 `prompts/flow-compare.md` 基于 `flow-compare.json` 和 `flow-compare-ai-context.md` 判断，无法确认的进入“未覆盖”。
 
 ### 输出
 
@@ -139,6 +141,7 @@ flow-output/
   flow-compare-report.md
   flow-compare-report.html
   flow-compare-findings.xlsx
+  flow-compare-ai-context.md
   assets/mermaid.min.js
   manifest.json
 ```
@@ -173,6 +176,6 @@ flow-output/
 
 ## 版本
 
-- skill：0.2.4
+- skill：0.3.0
 - schema：1.0
-- 模板：0.2.4
+- 模板：0.3.0

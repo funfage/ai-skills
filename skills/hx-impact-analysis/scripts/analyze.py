@@ -20,7 +20,7 @@ from common import (
     write_text,
 )
 from extract_changes import extract_changes
-from flow_compare import build_flow_report
+from flow_compare import build_flow_report, render_ai_context
 from render_html import render_html
 from render_excel import render_excel, render_flow_excel
 from render_markdown import render_markdown
@@ -102,6 +102,9 @@ def run_flow_compare(args: argparse.Namespace, repo: Path, out_dir: Path) -> int
             skill_dir / "templates/excel/excel_style.yaml",
         )
         outputs.append("flow-compare-findings.xlsx")
+
+    (out_dir / "flow-compare-ai-context.md").write_text(render_ai_context(report), encoding="utf-8")
+    outputs.append("flow-compare-ai-context.md")
 
     manifest = {
         "skill": "hx-impact-analysis",

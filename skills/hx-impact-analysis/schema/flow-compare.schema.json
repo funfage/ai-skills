@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "hx-impact-analysis flow-compare report",
   "type": "object",
-  "required": ["schema_version", "mode", "meta", "flows", "summary", "diff", "shared_dependencies", "dimensions", "graphs", "regression", "uncovered"],
+  "required": ["schema_version", "mode", "meta", "flows", "summary", "diff", "shared_dependencies", "dimensions", "graphs", "type_relations", "regression", "uncovered"],
   "properties": {
     "schema_version": {"type": "string"},
     "mode": {"const": "flow-compare"},
@@ -113,6 +113,14 @@
         "shared": {"$ref": "#/$defs/graph"}
       }
     },
+    "type_relations": {
+      "type": "object",
+      "required": ["old", "new"],
+      "properties": {
+        "old": {"$ref": "#/$defs/type_relations"},
+        "new": {"$ref": "#/$defs/type_relations"}
+      }
+    },
     "regression": {
       "type": "array",
       "items": {
@@ -160,6 +168,48 @@
         "symbol_count": {"type": "integer"},
         "roles": {"type": "object", "additionalProperties": {"type": "integer"}},
         "files": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "type_relations": {
+      "type": "object",
+      "required": ["types", "implementations"],
+      "properties": {
+        "types": {"type": "array", "items": {"$ref": "#/$defs/type_item"}},
+        "implementations": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}}
+      }
+    },
+    "type_item": {
+      "type": "object",
+      "required": ["class", "kind", "abstract", "file", "line", "extends", "implements", "abstract_methods", "interface_methods", "public_methods"],
+      "properties": {
+        "class": {"type": "string"},
+        "kind": {"enum": ["class", "interface", "enum"]},
+        "abstract": {"type": "boolean"},
+        "package": {"type": "string"},
+        "file": {"type": "string"},
+        "line": {"type": "integer"},
+        "extends": {"type": "array", "items": {"type": "string"}},
+        "implements": {"type": "array", "items": {"type": "string"}},
+        "abstract_methods": {"type": "array", "items": {"$ref": "#/$defs/method_ref"}},
+        "interface_methods": {"type": "array", "items": {"$ref": "#/$defs/method_ref"}},
+        "public_methods": {"type": "array", "items": {"$ref": "#/$defs/method_signature"}}
+      }
+    },
+    "method_ref": {
+      "type": "object",
+      "required": ["name", "line"],
+      "properties": {
+        "name": {"type": "string"},
+        "line": {"type": "integer"}
+      }
+    },
+    "method_signature": {
+      "type": "object",
+      "required": ["name", "line", "signature"],
+      "properties": {
+        "name": {"type": "string"},
+        "line": {"type": "integer"},
+        "signature": {"type": "string"}
       }
     },
     "symbol": {

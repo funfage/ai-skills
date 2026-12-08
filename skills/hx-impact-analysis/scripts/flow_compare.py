@@ -20,6 +20,7 @@ from common import (
     git,
     iter_source_files,
     module_of,
+    read_text,
 )
 from extract_changes import (
     CLASS_RE,
@@ -45,6 +46,15 @@ FIELD_RE = re.compile(
     r"(?:private|protected|public)\s+(?:static\s+)?(?:final\s+)?([A-Z]\w+)(?:<[^>]*>)?\s+\w+\s*;"
 )
 NEW_RE = re.compile(r"\bnew\s+([A-Z]\w+)\s*\(")
+TYPE_DECL_RE = re.compile(
+    r"(?:(abstract)\s+)?(class|interface|enum)\s+(\w+)(?:<[^{};]*>)?([^{};]*)\{",
+    re.S,
+)
+ABSTRACT_METHOD_RE = re.compile(r"\babstract\s+[\w<>\[\],.\s?]+\s+(\w+)\s*\([^;{}]*\)\s*;")
+INTERFACE_METHOD_RE = re.compile(
+    r"^\s*(?:default\s+|static\s+)?[\w<>\[\],.\s?]+\s+(\w+)\s*\([^;{}]*\)\s*;",
+    re.M,
+)
 SQL_HINT_RE = re.compile(r"(?i)\b(select|insert|update|delete)\b")
 CONFIG_LINE_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*[:=]\s*(.*)$")
 YAML_KEY_RE = re.compile(r"^(\s*)([A-Za-z0-9_.-]+)\s*:(.*)$")
@@ -393,6 +403,179 @@ def extract_flow(repo: Path, flow: dict[str, Any]) -> dict[str, Any]:
         "config_prefixes": config_prefixes,
         "roles": role_counts,
     }
+
+
+def _parse_type_list(raw: str) -> list[str]:
+    cleaned = re.sub(r"<[^<>]*>", "", raw or "")
+    names: list[str] = []
+    for item in cleaned.split(","):
+        token = item.strip().split()[0] if item.strip() else ""
+        name = token.split(".")[-1]
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _block_end(text: str, open_pos: int) -> int:
+    depth = 0
+    for index in range(open_pos, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+    return len(text)
+
+
+def extract_type_relations(repo: Path, profile: dict[str, Any]) -> dict[str, Any]:
+    """解析流程内 Java 类型的继承、实现和抽象方法，供 AI 判断设计模式。"""
+    types: list[dict[str, Any]] = []
+    implementations: dict[str, list[str]] = {}
+    methods_by_file: dict[str, list[dict[str, Any]]] = {}
+    for symbol in profile["symbols"]:
+        if symbol["kind"] == "method":
+            methods_by_file.setdefault(symbol["file"], []).append(symbol)
+
+    for file in profile["files"]:
+        path = file["path"]
+        if not path.endswith(".java"):
+            continue
+        try:
+            text = read_text(repo / path)
+        except OSError:
+            continue
+        for match in TYPE_DECL_RE.finditer(text):
+            abstract, kind, name, tail = match.groups()
+            open_pos = match.end() - 1
+            end_pos = _block_end(text, open_pos)
+            body = text[open_pos:end_pos]
+
+            extends_match = re.search(r"\bextends\s+([^{]+?)(?=\bimplements\b|$)", tail, re.S)
+            implements_match = re.search(r"\bimplements\s+([^{]+)$", tail, re.S)
+            extends = _parse_type_list(extends_match.group(1)) if extends_match else []
+            implements = _parse_type_list(implements_match.group(1)) if implements_match else []
+
+            abstract_methods = []
+            if abstract or kind == "interface":
+                for item in ABSTRACT_METHOD_RE.finditer(body):
+                    abstract_methods.append({
+                        "name": item.group(1),
+                        "line": _line_of(text, open_pos + item.start()),
+                    })
+            interface_methods = []
+            if kind == "interface":
+                for item in INTERFACE_METHOD_RE.finditer(body):
+                    interface_methods.append({
+                        "name": item.group(1),
+                        "line": _line_of(text, open_pos + item.start()),
+                    })
+
+            prefix = f"{name}#"
+            public_methods = []
+            for symbol in methods_by_file.get(path, []):
+                if not symbol["name"].startswith(prefix):
+                    continue
+                signature = symbol.get("detail", "").strip()
+                if not signature.startswith(("public", "protected")):
+                    continue
+                public_methods.append({
+                    "name": symbol["name"].split("#", 1)[1],
+                    "line": symbol["line"],
+                    "signature": signature,
+                })
+            for interface in implements:
+                implementations.setdefault(interface, []).append(name)
+
+            types.append({
+                "class": name,
+                "kind": kind,
+                "abstract": bool(abstract) or kind == "interface",
+                "package": file.get("package", ""),
+                "file": path,
+                "line": _line_of(text, match.start()),
+                "extends": extends,
+                "implements": implements,
+                "abstract_methods": abstract_methods,
+                "interface_methods": interface_methods,
+                "public_methods": public_methods[:30],
+            })
+    return {"types": types, "implementations": implementations}
+
+
+def _md_cell(value: Any) -> str:
+    return str(value if value is not None else "").replace("|", "\\|").replace("\n", " ")
+
+
+def render_ai_context(report: dict[str, Any]) -> str:
+    """生成给 AI 深读的精简上下文：类型关系、接口实现和关键方法签名。"""
+    meta = report["meta"]
+    lines = [
+        f"# {meta.get('project_name') or '项目'} 新旧流程 AI 分析上下文",
+        "",
+        "> 用途：配合 `prompts/flow-compare.md` 判断复用性、扩展性和设计模式。",
+        "> 约束：所有结论必须引用 `文件:行号`，无法确认的写入待确认。",
+        f"> 代码快照：{meta.get('head_ref')}（{str(meta.get('head_sha', ''))[:8]}）；生成时间：{meta.get('generated_at')}",
+        "",
+        "## 对比范围",
+        "",
+        "| 侧 | 名称 | 范围类 | 文件数 | 符号数 |",
+        "|---|---|---|---|---|",
+    ]
+    for side, label in (("old", "旧"), ("new", "新")):
+        flow = report["flows"][side]
+        lines.append(
+            f"| {label} | {_md_cell(flow['name'])} | {_md_cell('、'.join(flow['entries'])) or '-'} | "
+            f"{flow['file_count']} | {flow['symbol_count']} |"
+        )
+
+    for side, label in (("old", "旧"), ("new", "新")):
+        flow = report["flows"][side]
+        relations = report["type_relations"][side]
+        lines.extend([
+            "",
+            f"## {label}流程：{flow['name']}",
+            "",
+            "### 类型关系",
+            "",
+            "| 类型 | 种类 | 抽象 | extends | implements | 抽象/接口方法 | 位置 |",
+            "|---|---|---|---|---|---|---|",
+        ])
+        for item in relations["types"]:
+            methods = item["abstract_methods"] or item["interface_methods"]
+            method_text = "、".join(method["name"] for method in methods) or "-"
+            lines.append(
+                f"| {_md_cell(item['class'])} | {item['kind']} | {'是' if item['abstract'] else '否'} | "
+                f"{_md_cell('、'.join(item['extends'])) or '-'} | {_md_cell('、'.join(item['implements'])) or '-'} | "
+                f"{_md_cell(method_text)} | `{item['file']}:{item['line']}` |"
+            )
+        lines.extend(["", "### 接口实现", "", "| 接口 | 实现类 |", "|---|---|"])
+        if relations["implementations"]:
+            for interface, impls in sorted(relations["implementations"].items()):
+                lines.append(f"| {_md_cell(interface)} | {_md_cell('、'.join(impls))} |")
+        else:
+            lines.append("| - | 未发现 implements 关系 |")
+
+        lines.extend(["", "### 关键方法签名", ""])
+        for item in relations["types"]:
+            if not item["public_methods"] and not item["abstract_methods"]:
+                continue
+            lines.append(f"#### {item['class']}")
+            for method in item["public_methods"]:
+                lines.append(f"- `{_md_cell(method['signature'])}` — `{item['file']}:{method['line']}`")
+            for method in item["abstract_methods"]:
+                lines.append(f"- `abstract {method['name']}()` — `{item['file']}:{method['line']}`")
+            lines.append("")
+
+    lines.extend([
+        "## 使用提示",
+        "",
+        "1. 先看 `extends` / `implements`：模板方法通常表现为抽象父类加子类覆写，策略模式表现为接口加多实现。",
+        "2. 再结合 `flow-compare.json` 的 `shared_dependencies` 判断并存风险。",
+        "3. 每条结论必须引用本文件中的文件路径和行号；无法确认的写入待确认。",
+        "",
+    ])
+    return "\n".join(lines)
 
 
 def _key(symbol: dict[str, Any]) -> tuple[str, str]:
@@ -944,6 +1127,11 @@ def build_flow_report(
     if info.get("dirty"):
         uncovered.append({"item": "未提交修改", "reason": "工作区存在未提交变更，扫描结果包含工作区当前内容"})
 
+    type_relations = {
+        "old": extract_type_relations(repo, old),
+        "new": extract_type_relations(repo, new),
+    }
+
     return {
         "schema_version": SCHEMA_VERSION,
         "mode": "flow-compare",
@@ -966,6 +1154,7 @@ def build_flow_report(
         "shared_dependencies": shared,
         "dimensions": dimensions,
         "graphs": graphs,
+        "type_relations": type_relations,
         "roles": {"old": old["roles"], "new": new["roles"]},
         "regression": _build_regression(shared, diff, dimensions),
         "uncovered": uncovered,

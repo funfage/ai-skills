@@ -14,7 +14,7 @@ sys.path.insert(0, str(SCRIPTS))
 from analyze_impact import analyze  # noqa: E402
 from common import collect_diff, preflight  # noqa: E402
 from extract_changes import extract_changes  # noqa: E402
-from flow_compare import build_flow_report  # noqa: E402
+from flow_compare import build_flow_report, render_ai_context  # noqa: E402
 from render_excel import render_excel, render_flow_excel  # noqa: E402
 from render_html import render_html  # noqa: E402
 from render_markdown import render_markdown  # noqa: E402
@@ -155,13 +155,19 @@ public class OldController {
         self._write("src/main/java/com/demo/old/OldService.java", """
 package com.demo.old;
 import org.springframework.beans.factory.annotation.Value;
-public class OldService {
+public class OldService implements PayHandler {
     private static final String TRADE_CODE = "OLD001";
     @Value("${demo.channel}")
     private String channel;
     public String pay(String token) {
         return channel + token;
     }
+}
+""")
+        self._write("src/main/java/com/demo/old/PayHandler.java", """
+package com.demo.old;
+public interface PayHandler {
+    String pay(String token);
 }
 """)
         self._write("src/main/java/com/demo/new/ExternalController.java", """
@@ -240,7 +246,22 @@ demo:
         self.assertIn("t_order", report["graphs"]["shared"]["mermaid"])
         self.assertGreater(report["graphs"]["old"]["edges"], 0)
 
+        relations = report["type_relations"]["old"]
+        old_service = next(item for item in relations["types"] if item["class"] == "OldService")
+        self.assertIn("PayHandler", old_service["implements"])
+        self.assertIn("OldService", relations["implementations"]["PayHandler"])
+        pay_handler = next(item for item in relations["types"] if item["class"] == "PayHandler")
+        self.assertEqual(pay_handler["kind"], "interface")
+        self.assertIn("pay", [item["name"] for item in pay_handler["interface_methods"]])
+
+        context_text = render_ai_context(report)
+        self.assertIn("类型关系", context_text)
+        self.assertIn("PayHandler", context_text)
+        self.assertIn("OldService", context_text)
+
         out = self.repo / "flow-out"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "flow-ai-context.md").write_text(context_text, encoding="utf-8")
         render_markdown(report, SCRIPTS.parent / "templates/markdown/flow-compare-report.md.j2", out / "flow.md")
         render_html(
             report,
