@@ -1,0 +1,83 @@
+version: 1
+rules:
+  - id: MS-005
+    title: 硬编码服务地址或 IP 端口
+    severity: medium
+    category: 微服务治理
+    applies_to: [".java"]
+    scope: method
+    pattern: '(?i)https?://(?!schemas\.|www\.w3\.org)[\w.-]+(?::\d+)?|\b\d{1,3}(?:\.\d{1,3}){3}:\d+\b'
+    message: 代码中直接写死服务地址、IP 或端口，绕过服务发现和配置中心。
+    impact: 环境切换、实例扩缩容或故障摘除时需要改代码重新发布，容易调用到错误实例。
+    suggestion: 使用服务名 + 注册中心/负载均衡，或把地址放到配置中心，按环境注入。
+    confidence: medium
+    enabled: true
+
+  - id: MS-011
+    title: 分布式锁加锁与过期分开执行
+    severity: high
+    category: 微服务治理
+    applies_to: [".java"]
+    scope: method
+    pattern: '(?:setIfAbsent|setNX|setnx)\s*\('
+    near_pattern: '(?:\.expire|\.pexpire)\s*\('
+    message: 先 setIfAbsent 再单独 expire，两步之间进程退出会导致锁永不过期。
+    impact: 死锁后相关交易长期无法处理，只能人工清理。
+    suggestion: 使用带超时的原子命令，例如 setIfAbsent(key, value, timeout, unit) 或 SET key value NX PX。
+    confidence: high
+    enabled: true
+
+  - id: MS-015
+    title: 安全配置对全局路径放行
+    severity: high
+    category: 微服务安全
+    applies_to: [".java"]
+    scope: method
+    pattern: '(?:antMatchers|requestMatchers)\s*\(\s*"/\*\*"'
+    near_pattern: 'permitAll\s*\('
+    message: 安全配置对 `/**` 路径整体 permitAll，内部接口可能绕过鉴权。
+    impact: 未授权访问、越权调用或敏感接口暴露。
+    suggestion: 按接口前缀精确放行，默认拒绝；确认网关或 mTLS 是否真正兜底。
+    confidence: medium
+    enabled: true
+
+  - id: MS-016
+    title: 直接信任外部传入的身份请求头
+    severity: high
+    category: 微服务安全
+    applies_to: [".java"]
+    scope: method
+    pattern: '(?i)(?:getHeader|getRequestHeader)\s*\(\s*"(?:X-)?(?:User-Id|Tenant-Id)"\s*\)|@RequestHeader\s*\(\s*(?:value\s*=\s*)?"(?:X-)?(?:User-Id|Tenant-Id)"'
+    message: 直接读取 `X-User-Id` 或 `X-Tenant-Id` 作为身份依据，没有验签或网关清洗。
+    impact: 外部请求可伪造身份头，造成越权访问或跨租户数据泄露。
+    suggestion: 在网关统一验签并清洗身份头；服务内从可信上下文获取用户和租户信息。
+    confidence: medium
+    enabled: true
+
+  - id: MS-020
+    title: 线程池使用无界队列
+    severity: medium
+    category: 微服务治理
+    applies_to: [".java"]
+    scope: method
+    pattern: 'Executors\.newFixedThreadPool\s*\(|Executors\.newSingleThreadExecutor\s*\('
+    message: newFixedThreadPool/newSingleThreadExecutor 使用无界队列，任务堆积时可能耗尽内存。
+    impact: 高峰期任务无限排队，最终 OOM 或服务整体不可用。
+    suggestion: 使用 ThreadPoolExecutor 显式设置有界队列、核心线程数、最大线程数和拒绝策略。
+    confidence: medium
+    enabled: true
+
+  - id: MS-021
+    title: "@Async 方法吞掉异常"
+    severity: medium
+    category: 微服务治理
+    applies_to: [".java"]
+    scope: method
+    method_annotations_present: ["Async"]
+    pattern: 'catch\s*\('
+    absent_pattern: 'throw\s+|(?:log|logger|LOGGER)\s*\.\s*(?:error|warn)|completeExceptionally'
+    message: 异步方法捕获异常后既不记录也不抛出，调用方无法感知失败。
+    impact: 异步任务静默失败，数据未处理但没有任何告警。
+    suggestion: 记录 error 日志并上报指标，或重新抛出/completeExceptionally 交给统一异常处理。
+    confidence: medium
+    enabled: true

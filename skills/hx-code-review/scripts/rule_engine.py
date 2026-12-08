@@ -54,6 +54,26 @@ def _matches_extension(path: str, extensions: Iterable[str]) -> bool:
     return not extensions or suffix in {e.lower() for e in extensions}
 
 
+def _comment_lines(lines: list[str]) -> set[int]:
+    """标记注释行，避免在注释里的示例地址或代码片段上误报。"""
+    result: set[int] = set()
+    in_block = False
+    for line_no, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if in_block:
+            result.add(line_no)
+            if "*/" in stripped:
+                in_block = False
+            continue
+        if stripped.startswith("//"):
+            result.add(line_no)
+        elif stripped.startswith("/*"):
+            result.add(line_no)
+            if "*/" not in stripped:
+                in_block = True
+    return result
+
+
 def _sanitize_java(text: str) -> str:
     """把注释和字符串替换为空格，保留换行，避免括号和关键字误判。"""
     chars = list(text)
@@ -219,6 +239,9 @@ def scan(repo: Path, context: dict[str, Any], rule_dir: Path) -> list[dict[str, 
 
         is_java = path.lower().endswith(".java")
         methods = parse_java_methods(lines) if is_java else []
+        added -= _comment_lines(lines)
+        if not added:
+            continue
 
         for rule in automated:
             if not rule.get("enabled", True):

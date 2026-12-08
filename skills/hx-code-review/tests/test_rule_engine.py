@@ -245,6 +245,150 @@ class RuleEngineTest(unittest.TestCase):
             findings = scan(repo, context, ROOT / "rules")
             self.assertNotIn("BA-001", {f["rule_id"] for f in findings})
 
+    def test_hardcoded_url_rule_skips_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/RemoteService.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class RemoteService {",
+                        "  public void call() {",
+                        "    // http://legacy-pay:8080/api",
+                        "    String url = \"http://10.1.2.3:8080/api\";",
+                        "    restTemplate.getForObject(url, String.class);",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/RemoteService.java",
+                        "added_lines": [3, 4, 5],
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules")
+            ms005 = [f for f in findings if f["rule_id"] == "MS-005"]
+            self.assertEqual([f["line"] for f in ms005], [4])
+
+    def test_distributed_lock_rule(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/LockService.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class LockService {",
+                        "  public void lock(String key) {",
+                        "    Boolean ok = redisTemplate.opsForValue().setIfAbsent(key, \"1\");",
+                        "    if (Boolean.TRUE.equals(ok)) {",
+                        "      redisTemplate.expire(key, 30, TimeUnit.SECONDS);",
+                        "    }",
+                        "  }",
+                        "  public void safe(String key) {",
+                        "    redisTemplate.opsForValue().setIfAbsent(key, \"1\", 30, TimeUnit.SECONDS);",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/LockService.java",
+                        "added_lines": list(range(3, 11)),
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules")
+            ms011 = [f for f in findings if f["rule_id"] == "MS-011"]
+            self.assertEqual([f["line"] for f in ms011], [3])
+
+    def test_microservice_security_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/SecurityConfig.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class SecurityConfig {",
+                        "  public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {",
+                        "    http.authorizeRequests()",
+                        "        .antMatchers(\"/**\")",
+                        "        .permitAll();",
+                        "    return http.build();",
+                        "  }",
+                        "  public String current(HttpServletRequest request) {",
+                        "    return request.getHeader(\"X-User-Id\");",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/SecurityConfig.java",
+                        "added_lines": list(range(3, 11)),
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules")
+            rule_ids = {f["rule_id"] for f in findings}
+            self.assertIn("MS-015", rule_ids)
+            self.assertIn("MS-016", rule_ids)
+
+    def test_microservice_thread_pool_and_async_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/AsyncConfig.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class AsyncConfig {",
+                        "  public ExecutorService build() {",
+                        "    return Executors.newFixedThreadPool(10);",
+                        "  }",
+                        "}",
+                        "public class AsyncService {",
+                        "  @Async",
+                        "  public void run() {",
+                        "    try { work(); } catch (Exception e) { }",
+                        "  }",
+                        "  @Async",
+                        "  public void ok() {",
+                        "    try { work(); } catch (Exception e) { log.error(\"x\", e); }",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/AsyncConfig.java",
+                        "added_lines": list(range(1, 16)),
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules")
+            rule_ids = {f["rule_id"] for f in findings}
+            self.assertIn("MS-020", rule_ids)
+            self.assertIn("MS-021", rule_ids)
+            ms021_lines = [f["line"] for f in findings if f["rule_id"] == "MS-021"]
+            self.assertEqual(ms021_lines, [9])
+
 
 if __name__ == "__main__":
     unittest.main()
