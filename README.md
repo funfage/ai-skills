@@ -41,6 +41,13 @@ make package SKILL=hx-impact-analysis
   --base origin/master \
   --head HEAD \
   --out impact-output
+
+# 新旧流程对比（同仓库并存）
+.venv/bin/python skills/hx-impact-analysis/scripts/analyze.py \
+  --mode flow-compare \
+  --repo /path/to/java-project \
+  --flow flow.yaml \
+  --out flow-output
 ```
 
 ## 输出
@@ -63,6 +70,13 @@ impact-output/
   impact.json
   change-context.json
   diff.patch
+
+flow-output/                 # --mode flow-compare
+  flow-compare-report.md
+  flow-compare-report.html
+  flow-compare-findings.xlsx
+  flow-compare.json
+  manifest.json
 ```
 
 三种报告格式共用结构化 JSON，避免数字和结论不一致。真实变更校准记录：

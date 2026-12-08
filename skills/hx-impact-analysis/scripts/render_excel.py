@@ -49,6 +49,162 @@ def _sheet_title(ws, title: str, columns: int, style: dict[str, Any]) -> None:
     ws.sheet_view.showGridLines = False
 
 
+def _join(items: list[str], limit: int = 20) -> str:
+    if not items:
+        return ""
+    shown = items[:limit]
+    text = "、".join(shown)
+    if len(items) > limit:
+        text += f" 等 {len(items)} 项"
+    return text
+
+
+def render_flow_excel(report: dict[str, Any], output: Path, style_path: Path) -> None:
+    """渲染新旧流程对比的 Excel。"""
+    style = load_yaml(style_path) if style_path.exists() else {
+        "header": {"fill": "1F4E79", "font_color": "FFFFFF", "bold": True, "height": 26},
+        "body": {"font": "Microsoft YaHei", "font_size": 10},
+        "border": {"color": "D9D9D9", "style": "thin"},
+        "columns": {},
+        "severity_colors": {"P0": "F8CBAD", "P1": "FFE699", "P2": "E7E6E6"},
+    }
+    wb = Workbook()
+    wb.remove(wb.active)
+    meta = report["meta"]
+    old = report["flows"]["old"]
+    new = report["flows"]["new"]
+    summary = report["summary"]
+
+    # 概览
+    ws = wb.create_sheet("概览")
+    _sheet_title(ws, f"{meta.get('project_name', '')} 新旧流程对比分析", 2, style)
+    rows = [
+        ("风险等级", summary["risk"]),
+        ("旧流程", f"{old['name']}（{old['file_count']} 文件 / {old['symbol_count']} 符号）"),
+        ("新流程", f"{new['name']}（{new['file_count']} 文件 / {new['symbol_count']} 符号）"),
+        ("旧入口", _join(old["entries"]) or "-"),
+        ("新入口", _join(new["entries"]) or "-"),
+        ("旧包路径", _join(old["packages"]) or "-"),
+        ("新包路径", _join(new["packages"]) or "-"),
+        ("仅旧有", summary["only_old"]),
+        ("仅新有", summary["only_new"]),
+        ("同名不同", summary["changed"]),
+        ("共享依赖", summary["shared"]),
+        ("对比维度", summary["dimensions"]),
+        ("flow.yaml", meta.get("flow_file") or "-"),
+        ("HEAD", f"{meta.get('head_ref', 'HEAD')} ({str(meta.get('head_sha', ''))[:8]})"),
+        ("生成时间", meta.get("generated_at")),
+        ("skill 版本", meta.get("skill_version")),
+    ]
+    for row_idx, (key, value) in enumerate(rows, start=3):
+        ws.cell(row=row_idx, column=1, value=key).font = Font(name="Microsoft YaHei", bold=True, size=10)
+        ws.cell(row=row_idx, column=2, value=value).font = Font(name="Microsoft YaHei", size=10)
+        for col in (1, 2):
+            ws.cell(row=row_idx, column=col).border = _border(style)
+            ws.cell(row=row_idx, column=col).alignment = Alignment(vertical="top", wrap_text=True)
+    ws.column_dimensions["A"].width = 18
+    ws.column_dimensions["B"].width = 82
+
+    # 符号差异
+    ws = wb.create_sheet("符号差异")
+    headers = ["差异类型", "类型", "名称", "角色", "旧位置", "新位置", "说明"]
+    _sheet_title(ws, "符号差异", len(headers), style)
+    for col, header in enumerate(headers, 1):
+        ws.cell(row=2, column=col, value=header)
+    _style_header(ws, 2, len(headers), style)
+    rows: list[list[Any]] = []
+    for item in report["diff"]["only_old"]:
+        rows.append(["仅旧有", item["kind"], item["name"], item["role"], f"{item['file']}:{item['line']}", "", item.get("detail", "")])
+    for item in report["diff"]["only_new"]:
+        rows.append(["仅新有", item["kind"], item["name"], item["role"], "", f"{item['file']}:{item['line']}", item.get("detail", "")])
+    for item in report["diff"]["changed"]:
+        rows.append(["同名不同", item["kind"], item["name"], "", f"{item['old_file']}:{item['old_line']}", f"{item['new_file']}:{item['new_line']}", f"{item['note']}：{item['old_value']} → {item['new_value']}"])
+    for row_idx, values in enumerate(rows, start=3):
+        for col, value in enumerate(values, 1):
+            ws.cell(row=row_idx, column=col, value=value)
+    _apply_body(ws, 3, len(headers), style, {1: 12, 2: 12, 3: 40, 4: 10, 5: 48, 6: 48, 7: 60})
+    ws.freeze_panes = "A3"
+    ws.auto_filter.ref = f"A2:G{max(2, ws.max_row)}"
+
+    # 共享依赖
+    ws = wb.create_sheet("共享依赖")
+    headers = ["类型", "名称", "风险", "旧流程证据", "新流程证据", "说明"]
+    _sheet_title(ws, "共享依赖与并存风险", len(headers), style)
+    for col, header in enumerate(headers, 1):
+        ws.cell(row=2, column=col, value=header)
+    _style_header(ws, 2, len(headers), style)
+    for row_idx, item in enumerate(report["shared_dependencies"], start=3):
+        values = [item["kind"], item["name"], item["risk"], item["old_evidence"], item["new_evidence"], item["note"]]
+        for col, value in enumerate(values, 1):
+            ws.cell(row=row_idx, column=col, value=value)
+        ws.cell(row=row_idx, column=3).fill = PatternFill(
+            "solid", fgColor=style["severity_colors"].get(item["risk"], "FFFFFF")
+        )
+    _apply_body(ws, 3, len(headers), style, {1: 14, 2: 46, 3: 8, 4: 48, 5: 48, 6: 52})
+    ws.freeze_panes = "A3"
+    ws.auto_filter.ref = f"A2:F{max(2, ws.max_row)}"
+
+    # 维度对比
+    ws = wb.create_sheet("维度对比")
+    headers = ["维度", "旧流程", "新流程", "仅旧有", "仅新有", "结论", "需确认"]
+    _sheet_title(ws, "对比维度", len(headers), style)
+    for col, header in enumerate(headers, 1):
+        ws.cell(row=2, column=col, value=header)
+    _style_header(ws, 2, len(headers), style)
+    for row_idx, item in enumerate(report["dimensions"], start=3):
+        values = [
+            item["name"], _join(item["old"]), _join(item["new"]),
+            _join(item["only_old"]), _join(item["only_new"]), item["conclusion"],
+            "是" if item.get("needs_confirm") else "否",
+        ]
+        for col, value in enumerate(values, 1):
+            ws.cell(row=row_idx, column=col, value=value)
+        ws.row_dimensions[row_idx].height = max(28, min(110, 15 * (1 + len(item["conclusion"]) // 28)))
+    _apply_body(ws, 3, len(headers), style, {1: 16, 2: 46, 3: 46, 4: 36, 5: 36, 6: 48, 7: 8})
+    ws.freeze_panes = "A3"
+    ws.auto_filter.ref = f"A2:G{max(2, ws.max_row)}"
+
+    # 回归建议
+    ws = wb.create_sheet("回归建议")
+    headers = ["优先级", "范围", "原因", "建议用例"]
+    _sheet_title(ws, "回归与验证建议", len(headers), style)
+    for col, header in enumerate(headers, 1):
+        ws.cell(row=2, column=col, value=header)
+    _style_header(ws, 2, len(headers), style)
+    for row_idx, item in enumerate(report["regression"], start=3):
+        values = [item["priority"], item["scope"], item["reason"], "；".join(item["cases"])]
+        for col, value in enumerate(values, 1):
+            ws.cell(row=row_idx, column=col, value=value)
+        ws.cell(row=row_idx, column=1).fill = PatternFill(
+            "solid", fgColor=style["severity_colors"].get(item["priority"], "FFFFFF")
+        )
+    _apply_body(ws, 3, len(headers), style, {1: 8, 2: 60, 3: 42, 4: 66})
+    ws.freeze_panes = "A3"
+    ws.auto_filter.ref = f"A2:D{max(2, ws.max_row)}"
+
+    # 未覆盖
+    ws = wb.create_sheet("未覆盖")
+    headers = ["事项", "原因"]
+    _sheet_title(ws, "未覆盖与待确认", len(headers), style)
+    for col, header in enumerate(headers, 1):
+        ws.cell(row=2, column=col, value=header)
+    _style_header(ws, 2, len(headers), style)
+    for row_idx, item in enumerate(report["uncovered"], start=3):
+        ws.cell(row=row_idx, column=1, value=item["item"])
+        ws.cell(row=row_idx, column=2, value=item["reason"])
+    _apply_body(ws, 3, len(headers), style, {1: 30, 2: 92})
+    ws.freeze_panes = "A3"
+
+    for sheet in wb.worksheets:
+        sheet.page_setup.orientation = "landscape"
+        sheet.page_setup.fitToWidth = 1
+        sheet.page_setup.fitToHeight = 0
+        sheet.sheet_properties.pageSetUpPr.fitToPage = True
+        sheet.print_title_rows = "1:2"
+
+    wb.save(output)
+
+
 def render_excel(report: dict[str, Any], output: Path, style_path: Path) -> None:
     style = load_yaml(style_path) if style_path.exists() else {
         "header": {"fill": "1F4E79", "font_color": "FFFFFF", "bold": True, "height": 26},

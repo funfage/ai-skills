@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "hx-impact-analysis flow-compare report",
+  "type": "object",
+  "required": ["schema_version", "mode", "meta", "flows", "summary", "diff", "shared_dependencies", "dimensions", "regression", "uncovered"],
+  "properties": {
+    "schema_version": {"type": "string"},
+    "mode": {"const": "flow-compare"},
+    "meta": {
+      "type": "object",
+      "required": ["project_name", "head_ref", "head_sha", "generated_at"],
+      "properties": {
+        "project_name": {"type": "string"},
+        "repo": {"type": "string"},
+        "flow_file": {"type": "string"},
+        "head_ref": {"type": "string"},
+        "head_sha": {"type": "string"},
+        "branch": {"type": "string"},
+        "dirty": {"type": "boolean"},
+        "generated_at": {"type": "string"},
+        "skill_version": {"type": "string"},
+        "schema_version": {"type": "string"},
+        "template_version": {"type": "string"}
+      }
+    },
+    "flows": {
+      "type": "object",
+      "required": ["old", "new"],
+      "properties": {
+        "old": {"$ref": "#/$defs/flow"},
+        "new": {"$ref": "#/$defs/flow"}
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["risk", "old_symbols", "new_symbols", "only_old", "only_new", "changed", "shared", "dimensions"],
+      "properties": {
+        "risk": {"enum": ["高", "中", "低"]},
+        "old_symbols": {"type": "integer"},
+        "new_symbols": {"type": "integer"},
+        "only_old": {"type": "integer"},
+        "only_new": {"type": "integer"},
+        "changed": {"type": "integer"},
+        "shared": {"type": "integer"},
+        "dimensions": {"type": "integer"}
+      }
+    },
+    "diff": {
+      "type": "object",
+      "required": ["only_old", "only_new", "changed"],
+      "properties": {
+        "only_old": {"type": "array", "items": {"$ref": "#/$defs/symbol"}},
+        "only_new": {"type": "array", "items": {"$ref": "#/$defs/symbol"}},
+        "changed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "name", "old_file", "old_line", "new_file", "new_line", "note"],
+            "properties": {
+              "kind": {"type": "string"},
+              "name": {"type": "string"},
+              "old_file": {"type": "string"},
+              "old_line": {"type": "integer"},
+              "old_value": {"type": "string"},
+              "new_file": {"type": "string"},
+              "new_line": {"type": "integer"},
+              "new_value": {"type": "string"},
+              "note": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
+    "shared_dependencies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "name", "risk", "note"],
+        "properties": {
+          "kind": {"type": "string"},
+          "name": {"type": "string"},
+          "risk": {"enum": ["P0", "P1", "P2"]},
+          "old_evidence": {"type": "string"},
+          "new_evidence": {"type": "string"},
+          "note": {"type": "string"}
+        }
+      }
+    },
+    "dimensions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "old", "new", "only_old", "only_new", "common", "summary", "conclusion", "needs_confirm"],
+        "properties": {
+          "name": {"type": "string"},
+          "old": {"type": "array", "items": {"type": "string"}},
+          "new": {"type": "array", "items": {"type": "string"}},
+          "only_old": {"type": "array", "items": {"type": "string"}},
+          "only_new": {"type": "array", "items": {"type": "string"}},
+          "common": {"type": "array", "items": {"type": "string"}},
+          "summary": {"type": "string"},
+          "conclusion": {"type": "string"},
+          "needs_confirm": {"type": "boolean"}
+        }
+      }
+    },
+    "regression": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["priority", "scope", "reason"],
+        "properties": {
+          "priority": {"enum": ["P0", "P1", "P2"]},
+          "scope": {"type": "string"},
+          "reason": {"type": "string"},
+          "cases": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "uncovered": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["item", "reason"],
+        "properties": {
+          "item": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "flow": {
+      "type": "object",
+      "required": ["name", "entries", "packages", "file_count", "symbol_count", "roles", "files"],
+      "properties": {
+        "name": {"type": "string"},
+        "entries": {"type": "array", "items": {"type": "string"}},
+        "packages": {"type": "array", "items": {"type": "string"}},
+        "file_count": {"type": "integer"},
+        "symbol_count": {"type": "integer"},
+        "roles": {"type": "object", "additionalProperties": {"type": "integer"}},
+        "files": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "symbol": {
+      "type": "object",
+      "required": ["kind", "name", "file", "line", "role"],
+      "properties": {
+        "kind": {"type": "string"},
+        "name": {"type": "string"},
+        "file": {"type": "string"},
+        "line": {"type": "integer"},
+        "role": {"type": "string"},
+        "detail": {"type": "string"},
+        "value": {"type": ["string", "null"]},
+        "module": {"type": "string"},
+        "package": {"type": "string"}
+      }
+    }
+  }
+}

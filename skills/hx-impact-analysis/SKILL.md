@@ -1,9 +1,9 @@
 ---
 name: hx-impact-analysis
-description: 分析 Java/Spring/MyBatis 变更的影响范围，输出受影响入口、调用方、数据、配置和回归范围。
-version: 0.1.0
+description: 分析 Java/Spring/MyBatis 变更的影响范围，也支持同仓库并存的新旧流程对比，输出受影响入口、调用方、数据、配置和回归范围。
+version: 0.2.0
 schema_version: "1.0"
-template_version: 0.1.0
+template_version: 0.2.0
 runtime: python3
 dependencies:
   - openpyxl>=3.1
@@ -21,16 +21,18 @@ dependencies:
 
 平台以本 `SKILL.md` 为准，不需要额外的 `skill.yaml`。
 
-- **支持 Python**：执行 `scripts/analyze_impact.py`，使用完整模式；
-- **不支持 Python**：模型基于 `diff.patch`、变更文件和本说明做提示词分析，输出 Markdown/CSV；
+- **支持 Python**：执行 `scripts/analyze.py`，按 `--mode` 选择 diff 或 flow-compare；
+- **不支持 Python**：diff 模式可基于 `diff.patch`、变更文件和本说明做提示词分析，输出 Markdown/CSV；flow-compare 模式需要 Python；
 - **只有表格工具**：Excel 交给平台表格能力。
 
 ## 输入
 
 | 参数 | 必填 | 默认 | 说明 |
 |---|---|---|---|
+| mode | 否 | diff | `diff`：基于提交变更分析；`flow-compare`：同仓库并存的新旧流程对比 |
+| flow | flow-compare 必填 | - | 新旧流程范围与对比维度配置（flow.yaml） |
 | repo_path | 是 | 当前目录 | Java 项目根目录 |
-| base_ref | 否 | origin/master | 对比基线 |
+| base_ref | 否 | origin/master | 对比基线（flow-compare 不使用） |
 | head_ref | 否 | HEAD | 当前分支或提交 |
 | out_dir | 否 | impact-output | 输出目录 |
 | formats | 否 | md,xlsx,html | 输出格式 |
@@ -90,6 +92,55 @@ impact-output/
   manifest.json
 ```
 
+## flow-compare 模式
+
+适用于同一仓库内新旧两套业务流程并存（例如旧的多家保司 Controller 与新的统一 `ExternalController`）。第一版只支持同仓库并存，不做跨仓库对比，也不比较历史版本 diff。
+
+### flow.yaml
+
+```yaml
+old_flow:
+  name: 旧流程
+  entries: [ChinaLifeController, TaiPingController]
+  packages: [com.example.channel.old]
+new_flow:
+  name: 新流程
+  entries: [ExternalController]
+  packages: [com.example.channel.external]
+dimensions: [入口, 报文, 处理流程, 代理出口, 交易码, token, 加解密, 异常, 日志脱敏, 流水, 复用性, 扩展性, 可维护性, 设计模式]
+```
+
+### 执行
+
+```bash
+python3.12 scripts/analyze.py \
+  --mode flow-compare \
+  --repo /path/to/repo \
+  --flow flow.yaml \
+  --out flow-output
+```
+
+### 工具做什么
+
+1. 按 `entries` / `packages` 选中新旧两侧文件；
+2. 提取类、方法、路由、配置键、表、MQ、定时任务、HTTP 出口、常量，并推断角色（入口/编排/处理器/数据访问/配置/工具/流水/报文）；
+3. 计算仅旧有、仅新有、同名不同；
+4. 检测共享表、配置键、MQ、出口和公共类，标记并存风险；
+5. 按 `dimensions` 输出每个维度的结构差异与证据。
+
+工具只给结构差异和证据；是否语义等价、是否遗漏业务规则，由模型按 `prompts/flow-compare.md` 基于 `flow-compare.json` 判断，无法确认的进入“未覆盖”。
+
+### 输出
+
+```text
+flow-output/
+  flow-compare.json
+  flow-compare-report.md
+  flow-compare-report.html
+  flow-compare-findings.xlsx
+  manifest.json
+```
+
 ## 优先级规则
 
 | 优先级 | 典型场景 |
@@ -101,6 +152,7 @@ impact-output/
 ## 边界
 
 - 不判断代码正确性，不替代 `hx-code-review`；
+- flow-compare 第一版只支持同仓库并存的新旧流程，跨仓库和版本 diff 标记“未覆盖”；
 - 跨仓调用、反射、AOP、动态路由、配置中心实际值默认标记“未覆盖”；
 - 不自动改代码；
 - 影响清单必须带文件、行号和证据；
@@ -119,6 +171,6 @@ impact-output/
 
 ## 版本
 
-- skill：0.1.0
+- skill：0.2.0
 - schema：1.0
-- 模板：0.1.0
+- 模板：0.2.0

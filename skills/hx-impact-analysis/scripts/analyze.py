@@ -15,17 +15,21 @@ from common import (
     PreflightError,
     collect_diff,
     dump_json,
+    load_yaml,
     preflight,
     write_text,
 )
 from extract_changes import extract_changes
+from flow_compare import build_flow_report
 from render_html import render_html
-from render_excel import render_excel
+from render_excel import render_excel, render_flow_excel
 from render_markdown import render_markdown
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="分析 Java/Spring/MyBatis 变更的影响范围")
+    parser.add_argument("--mode", choices=["diff", "flow-compare"], default="diff", help="分析模式")
+    parser.add_argument("--flow", default="", help="flow-compare 模式的流程配置文件（flow.yaml）")
     parser.add_argument("--repo", default=".", help="项目根目录")
     parser.add_argument("--base", default="origin/master", help="基线分支/提交")
     parser.add_argument("--head", default="HEAD", help="当前分支/提交")
@@ -36,6 +40,97 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _parse_formats(value: str) -> set[str]:
+    return {part.strip().lower() for part in value.split(",") if part.strip()}
+
+
+def _resolve_flow_path(value: str, repo: Path) -> Path:
+    path = Path(value)
+    if path.is_absolute():
+        return path
+    for candidate in (Path.cwd() / path, repo / path):
+        if candidate.exists():
+            return candidate.resolve()
+    return (repo / path).resolve()
+
+
+def run_flow_compare(args: argparse.Namespace, repo: Path, out_dir: Path) -> int:
+    if not args.flow:
+        print("flow-compare 模式需要 --flow 指定流程配置文件", file=sys.stderr)
+        return 2
+    flow_path = _resolve_flow_path(args.flow, repo)
+    if not flow_path.exists():
+        print(f"流程配置文件不存在：{flow_path}", file=sys.stderr)
+        return 2
+    try:
+        flow_config = load_yaml(flow_path)
+        report = build_flow_report(
+            repo,
+            flow_config,
+            project_name=args.project,
+            flow_file=str(flow_path),
+        )
+    except PreflightError as exc:
+        print(f"预检失败：{exc}", file=sys.stderr)
+        return 2
+
+    dump_json(out_dir / "flow-compare.json", report)
+
+    skill_dir = Path(__file__).resolve().parents[1]
+    formats = _parse_formats(args.formats)
+    outputs: list[str] = []
+    if "md" in formats:
+        render_markdown(
+            report,
+            skill_dir / "templates/markdown/flow-compare-report.md.j2",
+            out_dir / "flow-compare-report.md",
+        )
+        outputs.append("flow-compare-report.md")
+    if "html" in formats:
+        render_html(
+            report,
+            skill_dir / "templates/html/flow-compare-report.html.j2",
+            out_dir / "flow-compare-report.html",
+        )
+        outputs.append("flow-compare-report.html")
+    if "xlsx" in formats:
+        render_flow_excel(
+            report,
+            out_dir / "flow-compare-findings.xlsx",
+            skill_dir / "templates/excel/excel_style.yaml",
+        )
+        outputs.append("flow-compare-findings.xlsx")
+
+    manifest = {
+        "skill": "hx-impact-analysis",
+        "mode": "flow-compare",
+        "skill_version": SKILL_VERSION,
+        "schema_version": SCHEMA_VERSION,
+        "template_version": TEMPLATE_VERSION,
+        "project_name": report["meta"]["project_name"],
+        "flow_file": str(flow_path),
+        "head_ref": report["meta"]["head_ref"],
+        "head_sha": report["meta"]["head_sha"],
+        "summary": report["summary"],
+        "outputs": outputs,
+    }
+    dump_json(out_dir / "manifest.json", manifest)
+
+    summary = report["summary"]
+    print(json.dumps({
+        "ok": True,
+        "mode": "flow-compare",
+        "out_dir": str(out_dir),
+        "risk": summary["risk"],
+        "only_old": summary["only_old"],
+        "only_new": summary["only_new"],
+        "shared": summary["shared"],
+        "outputs": outputs,
+    }, ensure_ascii=False))
+    return 0
+
+
+
 def main() -> int:
     args = parse_args()
     repo = Path(args.repo).resolve()
@@ -43,6 +138,9 @@ def main() -> int:
     if not out_dir.is_absolute():
         out_dir = repo / out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.mode == "flow-compare":
+        return run_flow_compare(args, repo, out_dir)
 
     try:
         info = preflight(repo, args.base, args.head)

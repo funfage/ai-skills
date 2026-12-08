@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ report.meta.project_name or "项目" }} 新旧流程对比分析报告</title>
+<style>
+:root{--bg:#f7f8fa;--card:#fff;--border:#e5e7eb;--text:#1f2937;--muted:#6b7280;--accent:#2563eb;--accent-soft:#eff6ff;--code:#f3f4f6;--high:#dc2626;--mid:#d97706;--low:#6b7280}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.65 -apple-system,BlinkMacSystemFont,"Microsoft YaHei","PingFang SC",sans-serif}
+.wrap{max-width:1220px;margin:0 auto;padding:28px 24px 60px}
+header{background:linear-gradient(135deg,#1e3a8a,#2563eb);color:#fff;border-radius:14px;padding:24px 28px}
+header h1{margin:0 0 8px;font-size:26px}
+header p{margin:0;opacity:.9}
+.cards{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin:18px 0}
+.card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 16px}
+.card b{display:block;font-size:24px;color:var(--accent)}
+.card span{color:var(--muted);font-size:12px}
+section{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:20px 22px;margin:16px 0}
+h2{margin:0 0 14px;padding-bottom:8px;border-bottom:2px solid var(--accent-soft);font-size:19px}
+h3{margin:18px 0 10px;font-size:15px;color:#1e3a8a}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{border:1px solid var(--border);padding:8px 10px;text-align:left;vertical-align:top}
+th{background:#f1f5f9;font-weight:600;white-space:nowrap}
+tr:nth-child(even) td{background:#fafafa}
+code{background:var(--code);padding:2px 5px;border-radius:4px;font-family:Consolas,Monaco,monospace;font-size:12px}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600}
+.P0{background:#fee2e2;color:#b91c1c}.P1{background:#fef3c7;color:#b45309}.P2{background:#e5e7eb;color:#4b5563}
+.risk{font-size:16px;font-weight:700;color:var(--accent)}
+.note{color:var(--muted);font-size:12px}
+.flows{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.flow{border:1px solid var(--border);border-radius:10px;padding:14px 16px;background:#fbfdff}
+.flow h4{margin:0 0 8px;font-size:15px;color:#1e3a8a}
+.flow ul{margin:6px 0 0;padding-left:18px}
+.muted{color:var(--muted)}
+@media(max-width:900px){.cards{grid-template-columns:repeat(2,1fr)}.flows{grid-template-columns:1fr}}
+@media print{body{background:#fff}.wrap{padding:0}section,header{break-inside:avoid;border-radius:0}.no-print{display:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<h1>{{ report.meta.project_name or "项目" }} 新旧流程对比分析报告</h1>
+<p>{{ report.flows.old.name }} vs {{ report.flows.new.name }} · 代码快照 {{ report.meta.head_ref }}（{{ report.meta.head_sha[:8] or "-" }}）</p>
+</header>
+
+<div class="cards">
+<div class="card"><b>{{ report.summary.risk }}</b><span>风险等级</span></div>
+<div class="card"><b>{{ report.summary.only_old }}</b><span>仅旧有</span></div>
+<div class="card"><b>{{ report.summary.only_new }}</b><span>仅新有</span></div>
+<div class="card"><b>{{ report.summary.shared }}</b><span>共享依赖</span></div>
+<div class="card"><b>{{ report.summary.dimensions }}</b><span>对比维度</span></div>
+</div>
+
+<section>
+<h2>一、流程范围</h2>
+<div class="flows">
+<div class="flow">
+<h4>旧流程：{{ report.flows.old.name }}</h4>
+<p><strong>入口：</strong>{{ report.flows.old.entries | join("、") or "-" }}<br>
+<strong>包路径：</strong>{{ report.flows.old.packages | join("、") or "-" }}<br>
+<strong>规模：</strong>{{ report.flows.old.file_count }} 个文件 / {{ report.flows.old.symbol_count }} 个符号</p>
+<ul>
+{% for path in report.flows.old.files %}
+<li><code>{{ path }}</code></li>
+{% else %}
+<li class="muted">未匹配到文件</li>
+{% endfor %}
+</ul>
+</div>
+<div class="flow">
+<h4>新流程：{{ report.flows.new.name }}</h4>
+<p><strong>入口：</strong>{{ report.flows.new.entries | join("、") or "-" }}<br>
+<strong>包路径：</strong>{{ report.flows.new.packages | join("、") or "-" }}<br>
+<strong>规模：</strong>{{ report.flows.new.file_count }} 个文件 / {{ report.flows.new.symbol_count }} 个符号</p>
+<ul>
+{% for path in report.flows.new.files %}
+<li><code>{{ path }}</code></li>
+{% else %}
+<li class="muted">未匹配到文件</li>
+{% endfor %}
+</ul>
+</div>
+</div>
+</section>
+
+<section>
+<h2>二、符号差异</h2>
+<h3>仅旧流程存在（{{ report.diff.only_old | length }}）</h3>
+<table>
+<thead><tr><th>类型</th><th>名称</th><th>角色</th><th>位置</th><th>说明</th></tr></thead>
+<tbody>
+{% for item in report.diff.only_old %}
+<tr><td>{{ item.kind }}</td><td>{{ item.name }}</td><td>{{ item.role }}</td><td><code>{{ item.file }}:{{ item.line }}</code></td><td>{{ item.detail }}</td></tr>
+{% else %}
+<tr><td colspan="5" class="muted">无</td></tr>
+{% endfor %}
+</tbody>
+</table>
+
+<h3>仅新流程存在（{{ report.diff.only_new | length }}）</h3>
+<table>
+<thead><tr><th>类型</th><th>名称</th><th>角色</th><th>位置</th><th>说明</th></tr></thead>
+<tbody>
+{% for item in report.diff.only_new %}
+<tr><td>{{ item.kind }}</td><td>{{ item.name }}</td><td>{{ item.role }}</td><td><code>{{ item.file }}:{{ item.line }}</code></td><td>{{ item.detail }}</td></tr>
+{% else %}
+<tr><td colspan="5" class="muted">无</td></tr>
+{% endfor %}
+</tbody>
+</table>
+
+<h3>同名不同（{{ report.diff.changed | length }}）</h3>
+<table>
+<thead><tr><th>类型</th><th>名称</th><th>旧位置</th><th>新位置</th><th>差异</th></tr></thead>
+<tbody>
+{% for item in report.diff.changed %}
+<tr><td>{{ item.kind }}</td><td>{{ item.name }}</td><td><code>{{ item.old_file }}:{{ item.old_line }}</code></td><td><code>{{ item.new_file }}:{{ item.new_line }}</code></td><td>{{ item.note }}：{{ item.old_value }} → {{ item.new_value }}</td></tr>
+{% else %}
+<tr><td colspan="5" class="muted">无</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</section>
+
+<section>
+<h2>三、共享依赖与并存风险</h2>
+<p class="note">共享表、配置、MQ、出口或公共类在新旧流程并存期间最容易互相影响，优先核对。</p>
+<table>
+<thead><tr><th>类型</th><th>名称</th><th>风险</th><th>旧流程证据</th><th>新流程证据</th><th>说明</th></tr></thead>
+<tbody>
+{% for item in report.shared_dependencies %}
+<tr><td>{{ item.kind }}</td><td>{{ item.name }}</td><td><span class="pill {{ item.risk }}">{{ item.risk }}</span></td><td><code>{{ item.old_evidence or "-" }}</code></td><td><code>{{ item.new_evidence or "-" }}</code></td><td>{{ item.note }}</td></tr>
+{% else %}
+<tr><td colspan="6" class="muted">未发现共享依赖</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</section>
+
+<section>
+<h2>四、维度对比</h2>
+<table>
+<thead><tr><th>维度</th><th>旧流程</th><th>新流程</th><th>仅旧有</th><th>仅新有</th><th>摘要</th></tr></thead>
+<tbody>
+{% for item in report.dimensions %}
+<tr>
+<td><strong>{{ item.name }}</strong></td>
+<td>{{ item.old | join("、") or "-" }}</td>
+<td>{{ item.new | join("、") or "-" }}</td>
+<td>{{ item.only_old | join("、") or "-" }}</td>
+<td>{{ item.only_new | join("、") or "-" }}</td>
+<td>{{ item.summary }}</td>
+</tr>
+{% else %}
+<tr><td colspan="6" class="muted">未配置对比维度</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% for item in report.dimensions %}
+<h3>{{ loop.index }}. {{ item.name }}</h3>
+<p>{{ item.conclusion }}{% if item.common %}　<strong>两侧共有：</strong>{{ item.common | join("、") }}{% endif %}</p>
+{% endfor %}
+</section>
+
+<section>
+<h2>五、回归与验证建议</h2>
+<table>
+<thead><tr><th>优先级</th><th>范围</th><th>原因</th><th>建议用例</th></tr></thead>
+<tbody>
+{% for item in report.regression %}
+<tr><td><span class="pill {{ item.priority }}">{{ item.priority }}</span></td><td>{{ item.scope }}</td><td>{{ item.reason }}</td><td>{{ item.cases | join("；") }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</section>
+
+<section>
+<h2>六、未覆盖与待确认</h2>
+<ul>
+{% for item in report.uncovered %}
+<li><strong>{{ item.item }}</strong>：{{ item.reason }}</li>
+{% endfor %}
+</ul>
+</section>
+
+<p class="note">flow.yaml：<code>{{ report.meta.flow_file or "-" }}</code> · 生成工具：hx-impact-analysis {{ report.meta.skill_version }} · 模板 {{ report.meta.template_version }} · 结构差异需结合 prompts/flow-compare.md 做语义判断。</p>
+</div>
+</body>
+</html>

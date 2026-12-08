@@ -1,0 +1,124 @@
+# {{ report.meta.project_name or "项目" }} 新旧流程对比分析报告
+
+> 模式：flow-compare（同仓库并存的新旧流程结构对比）。本报告只给出可定位的结构差异与证据，业务语义是否等价需结合 `prompts/flow-compare.md` 判断。
+
+## 一、对比结论
+
+- 风险等级：**{{ report.summary.risk }}**
+- 旧流程：{{ report.flows.old.name }}（{{ report.flows.old.file_count }} 个文件、{{ report.flows.old.symbol_count }} 个符号）
+- 新流程：{{ report.flows.new.name }}（{{ report.flows.new.file_count }} 个文件、{{ report.flows.new.symbol_count }} 个符号）
+- 符号差异：仅旧有 {{ report.summary.only_old }} 项、仅新有 {{ report.summary.only_new }} 项、同名不同 {{ report.summary.changed }} 项
+- 共享依赖：{{ report.summary.shared }} 项
+- 对比维度：{{ report.summary.dimensions }} 个
+
+## 二、流程范围
+
+| 项目 | 旧流程 | 新流程 |
+|---|---|---|
+| 名称 | {{ report.flows.old.name }} | {{ report.flows.new.name }} |
+| 入口 | {{ report.flows.old.entries | join("、") or "-" }} | {{ report.flows.new.entries | join("、") or "-" }} |
+| 包路径 | {{ report.flows.old.packages | join("、") or "-" }} | {{ report.flows.new.packages | join("、") or "-" }} |
+| 文件数 | {{ report.flows.old.file_count }} | {{ report.flows.new.file_count }} |
+| 符号数 | {{ report.flows.old.symbol_count }} | {{ report.flows.new.symbol_count }} |
+
+### 旧流程文件
+
+{% for path in report.flows.old.files %}
+- `{{ path }}`
+{% else %}
+- 未匹配到文件
+{% endfor %}
+
+### 新流程文件
+
+{% for path in report.flows.new.files %}
+- `{{ path }}`
+{% else %}
+- 未匹配到文件
+{% endfor %}
+
+## 三、符号差异
+
+### 3.1 仅旧流程存在
+
+| 类型 | 名称 | 角色 | 位置 | 说明 |
+|---|---|---|---|---|
+{% for item in report.diff.only_old %}
+| {{ item.kind }} | {{ item.name }} | {{ item.role }} | `{{ item.file }}:{{ item.line }}` | {{ item.detail | replace("|", "\\|") }} |
+{% else %}
+| - | 无 | - | - | - |
+{% endfor %}
+
+### 3.2 仅新流程存在
+
+| 类型 | 名称 | 角色 | 位置 | 说明 |
+|---|---|---|---|---|
+{% for item in report.diff.only_new %}
+| {{ item.kind }} | {{ item.name }} | {{ item.role }} | `{{ item.file }}:{{ item.line }}` | {{ item.detail | replace("|", "\\|") }} |
+{% else %}
+| - | 无 | - | - | - |
+{% endfor %}
+
+### 3.3 同名不同
+
+| 类型 | 名称 | 旧位置 | 新位置 | 差异 |
+|---|---|---|---|---|
+{% for item in report.diff.changed %}
+| {{ item.kind }} | {{ item.name }} | `{{ item.old_file }}:{{ item.old_line }}` | `{{ item.new_file }}:{{ item.new_line }}` | {{ item.note }}：{{ item.old_value }} → {{ item.new_value }} |
+{% else %}
+| - | 无 | - | - | - |
+{% endfor %}
+
+## 四、共享依赖与并存风险
+
+共享依赖是新旧流程并存期间最容易互相影响的部分，优先核对。
+
+| 类型 | 名称 | 风险 | 旧流程证据 | 新流程证据 | 说明 |
+|---|---|---|---|---|---|
+{% for item in report.shared_dependencies %}
+| {{ item.kind }} | {{ item.name }} | {{ item.risk }} | `{{ item.old_evidence or "-" }}` | `{{ item.new_evidence or "-" }}` | {{ item.note }} |
+{% else %}
+| - | 未发现共享依赖 | - | - | - | - |
+{% endfor %}
+
+## 五、维度对比
+
+| 维度 | 旧流程 | 新流程 | 仅旧有 | 仅新有 | 摘要 |
+|---|---|---|---|---|---|
+{% for item in report.dimensions %}
+| {{ item.name }} | {{ item.old | join("、") or "-" }} | {{ item.new | join("、") or "-" }} | {{ item.only_old | join("、") or "-" }} | {{ item.only_new | join("、") or "-" }} | {{ item.summary }} |
+{% else %}
+| - | - | - | - | - | 未配置对比维度 |
+{% endfor %}
+
+{% for item in report.dimensions %}
+### {{ loop.index }}. {{ item.name }}
+
+- 结论：{{ item.conclusion }}
+- 是否需人工确认：{{ "是" if item.needs_confirm else "否" }}
+{% if item.common %}
+- 两侧共有：{{ item.common | join("、") }}
+{% endif %}
+{% endfor %}
+
+## 六、回归与验证建议
+
+| 优先级 | 范围 | 原因 | 建议用例 |
+|---|---|---|---|
+{% for item in report.regression %}
+| {{ item.priority }} | {{ item.scope }} | {{ item.reason }} | {{ item.cases | join("；") }} |
+{% endfor %}
+
+## 七、未覆盖与待确认
+
+{% for item in report.uncovered %}
+- **{{ item.item }}**：{{ item.reason }}
+{% endfor %}
+
+## 八、附录
+
+- flow.yaml：`{{ report.meta.flow_file or "-" }}`
+- 代码快照：{{ report.meta.head_ref }}（{{ report.meta.head_sha[:8] or "-" }}），分支 {{ report.meta.branch or "-" }}
+- 生成时间：{{ report.meta.generated_at }}
+- 生成工具：hx-impact-analysis {{ report.meta.skill_version }}
+- 模板版本：{{ report.meta.template_version }}

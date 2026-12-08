@@ -13,7 +13,7 @@ from pathlib import Path
 
 from common import read_skill_meta
 
-INCLUDE = ["SKILL.md", "requirements.txt", "schema", "scripts", "templates"]
+INCLUDE = ["SKILL.md", "requirements.txt", "schema", "scripts", "templates", "prompts"]
 EXCLUDE_DIRS = {"__pycache__", ".pytest_cache", ".git"}
 EXCLUDE_SUFFIXES = {".pyc", ".pyo"}
 
