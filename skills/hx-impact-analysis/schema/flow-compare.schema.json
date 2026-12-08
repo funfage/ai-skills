@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "hx-impact-analysis flow-compare report",
   "type": "object",
-  "required": ["schema_version", "mode", "meta", "flows", "summary", "diff", "shared_dependencies", "dimensions", "regression", "uncovered"],
+  "required": ["schema_version", "mode", "meta", "flows", "summary", "diff", "shared_dependencies", "dimensions", "graphs", "regression", "uncovered"],
   "properties": {
     "schema_version": {"type": "string"},
     "mode": {"const": "flow-compare"},
@@ -104,6 +104,15 @@
         }
       }
     },
+    "graphs": {
+      "type": "object",
+      "required": ["old", "new", "shared"],
+      "properties": {
+        "old": {"$ref": "#/$defs/graph"},
+        "new": {"$ref": "#/$defs/graph"},
+        "shared": {"$ref": "#/$defs/graph"}
+      }
+    },
     "regression": {
       "type": "array",
       "items": {
@@ -130,6 +139,16 @@
     }
   },
   "$defs": {
+    "graph": {
+      "type": "object",
+      "required": ["title", "mermaid", "nodes", "edges"],
+      "properties": {
+        "title": {"type": "string"},
+        "mermaid": {"type": "string"},
+        "nodes": {"type": "integer"},
+        "edges": {"type": "integer"}
+      }
+    },
     "flow": {
       "type": "object",
       "required": ["name", "entries", "packages", "file_count", "symbol_count", "roles", "files"],

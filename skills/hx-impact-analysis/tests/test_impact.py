@@ -234,12 +234,21 @@ demo:
         self.assertIn("TRADE_CODE", dimensions["交易码"]["new"])
         self.assertGreater(len(dimensions["复用性"]["common"]), 0)
 
+        self.assertIn("flowchart LR", report["graphs"]["old"]["mermaid"])
+        self.assertIn("OldController", report["graphs"]["old"]["mermaid"])
+        self.assertIn("-->", report["graphs"]["old"]["mermaid"])
+        self.assertIn("t_order", report["graphs"]["shared"]["mermaid"])
+        self.assertGreater(report["graphs"]["old"]["edges"], 0)
+
         out = self.repo / "flow-out"
         render_markdown(report, SCRIPTS.parent / "templates/markdown/flow-compare-report.md.j2", out / "flow.md")
         render_html(report, SCRIPTS.parent / "templates/html/flow-compare-report.html.j2", out / "flow.html")
         render_flow_excel(report, out / "flow.xlsx", SCRIPTS.parent / "templates/excel/excel_style.yaml")
-        self.assertIn("共享依赖", (out / "flow.md").read_text(encoding="utf-8"))
-        self.assertIn("<html", (out / "flow.html").read_text(encoding="utf-8"))
+        markdown_text = (out / "flow.md").read_text(encoding="utf-8")
+        html_text = (out / "flow.html").read_text(encoding="utf-8")
+        self.assertIn("共享依赖", markdown_text)
+        self.assertIn("```mermaid", markdown_text)
+        self.assertIn('class="mermaid"', html_text)
         self.assertTrue((out / "flow.xlsx").stat().st_size > 0)
 
 

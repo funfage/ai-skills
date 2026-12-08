@@ -6,7 +6,7 @@
 
 ## 输入
 
-- `flow-compare.json`：`flows`（新旧流程符号）、`diff`（仅旧有/仅新有/同名不同）、`shared_dependencies`、`dimensions`。
+- `flow-compare.json`：`flows`（新旧流程符号）、`diff`（仅旧有/仅新有/同名不同）、`shared_dependencies`、`dimensions`、`graphs`（旧/新链路与共享依赖的 Mermaid 图）。
 - `flow-compare-report.md` 或 `.html`：便于人阅读的结构差异。
 - 必要时读取代码快照中的原始文件，核对证据。
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- flow-compare 新增 Mermaid 流程图对比：旧流程链路、新流程链路、共享依赖三张图；
+- 图中节点来自类角色与表/MQ/HTTP 出口符号，边来自字段注入、`new` 和 import 引用；
+- Markdown 使用 ```mermaid 代码块，HTML 内嵌 Mermaid 渲染并提供源码降级；
+- `flow-compare.json` 增加 `graphs` 字段，schema 同步更新。
+
 ## 0.2.0
 
 - 新增 `flow-compare` 模式：同仓库并存的新旧流程结构对比；

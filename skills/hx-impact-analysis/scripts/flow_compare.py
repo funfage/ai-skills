@@ -41,6 +41,10 @@ FEIGN_RE = re.compile(r"@FeignClient\s*\(([^)]*)\)")
 URL_RE = re.compile(r"https?://[^\s\"'<>]+")
 CLIENT_RE = re.compile(r"\b(RestTemplate|HttpClient|WebClient|OkHttpClient|HttpUtil|HttpUtils)\b")
 CONST_RE = re.compile(r"\bstatic\s+final\s+String\s+(\w+)\s*=\s*\"([^\"]*)\"")
+FIELD_RE = re.compile(
+    r"(?:private|protected|public)\s+(?:static\s+)?(?:final\s+)?([A-Z]\w+)(?:<[^>]*>)?\s+\w+\s*;"
+)
+NEW_RE = re.compile(r"\bnew\s+([A-Z]\w+)\s*\(")
 SQL_HINT_RE = re.compile(r"(?i)\b(select|insert|update|delete)\b")
 CONFIG_LINE_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*[:=]\s*(.*)$")
 YAML_KEY_RE = re.compile(r"^(\s*)([A-Za-z0-9_.-]+)\s*:(.*)$")
@@ -230,6 +234,8 @@ def _scan_java(
         symbols.append(_sym("http", f"Client {match.group(1)}", path, line, role="代理出口"))
 
     imports = set(IMPORT_RE.findall(text))
+    refs = set(FIELD_RE.findall(text)) | set(NEW_RE.findall(text))
+    refs |= {item.split(".")[-1] for item in imports}
     profile = {
         "path": path,
         "class": class_name,
@@ -238,6 +244,7 @@ def _scan_java(
         "role": role,
         "is_entry": is_entry,
         "imports": imports,
+        "refs": refs,
         "symbols": _dedupe_symbols(symbols),
     }
     return profile, imports, config_keys, config_prefixes
@@ -266,6 +273,7 @@ def _scan_xml(path: str, text: str) -> dict[str, Any]:
         "role": "数据访问",
         "is_entry": False,
         "imports": set(),
+        "refs": set(),
         "symbols": _dedupe_symbols(symbols),
     }
 
@@ -678,6 +686,183 @@ def _build_regression(
     return regression
 
 
+def _graph_text(value: Any, limit: int = 80) -> str:
+    text = re.sub(r"\s+", " ", str(value)).strip()
+    text = text.replace('"', "'").replace("`", "'")
+    return text[:limit]
+
+
+def _safe_id(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_]", "_", str(value))
+
+
+ROLE_STYLE = {
+    "入口": "entry",
+    "编排": "orchestration",
+    "处理器": "handler",
+    "数据访问": "data",
+    "流水": "serial",
+    "代理出口": "egress",
+}
+
+GRAPH_CLASS_DEFS = [
+    "classDef entry fill:#dbeafe,stroke:#2563eb,color:#1e3a8a;",
+    "classDef orchestration fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e;",
+    "classDef handler fill:#fef3c7,stroke:#d97706,color:#92400e;",
+    "classDef data fill:#ede9fe,stroke:#7c3aed,color:#4c1d95;",
+    "classDef serial fill:#dcfce7,stroke:#16a34a,color:#166534;",
+    "classDef egress fill:#ffedd5,stroke:#ea580c,color:#9a3412;",
+    "classDef oldnode fill:#dbeafe,stroke:#2563eb,color:#1e3a8a;",
+    "classDef newnode fill:#dcfce7,stroke:#16a34a,color:#166534;",
+    "classDef shared fill:#fee2e2,stroke:#dc2626,color:#991b1b,stroke-width:2px;",
+]
+
+
+def build_flow_graph(profile: dict[str, Any]) -> dict[str, Any]:
+    """把单侧流程画成粗粒度链路图：类调用关系 + 表/MQ/出口。"""
+    files = profile["files"]
+    if not files:
+        return {"mermaid": 'flowchart LR\n  empty["未匹配到文件"]', "nodes": 1, "edges": 0}
+
+    owner_by_path = {item["path"]: item["class"] for item in files}
+    ids: dict[str, str] = {}
+    lines = ["flowchart LR"]
+    for index, item in enumerate(files):
+        node = f"n{index}"
+        ids[item["class"]] = node
+        style = ROLE_STYLE.get(item["role"])
+        suffix = f":::{style}" if style else ""
+        label = f'{_graph_text(item["class"])}<br/>{_graph_text(item["role"], 12)}'
+        lines.append(f'  {node}["{label}"]{suffix}')
+
+    edges: set[tuple[str, str]] = set()
+    for item in files:
+        src = ids.get(item["class"])
+        if not src:
+            continue
+        for ref in sorted(item.get("refs", set())):
+            dst = ids.get(ref)
+            if not dst or dst == src:
+                continue
+            edge = (src, dst)
+            if edge in edges:
+                continue
+            edges.add(edge)
+            lines.append(f"  {src} --> {dst}")
+
+    external_ids: dict[tuple[str, str], str] = {}
+    for symbol in profile["symbols"]:
+        if symbol["kind"] not in {"table", "http", "mq", "job"}:
+            continue
+        key = (symbol["kind"], symbol["name"])
+        if key not in external_ids:
+            node = f"e{len(external_ids)}"
+            label = _graph_text(symbol["name"])
+            if symbol["kind"] == "table":
+                lines.append(f'  {node}[("{label}")]')
+            elif symbol["kind"] == "http":
+                lines.append(f'  {node}[/"{label}"/]')
+            elif symbol["kind"] == "mq":
+                lines.append('  ' + node + '{{"' + label + '"}}')
+            else:
+                lines.append(f'  {node}(["{label}"])')
+            external_ids[key] = node
+        owner = owner_by_path.get(symbol["file"])
+        if owner in ids:
+            edge = (ids[owner], external_ids[key])
+            if edge not in edges:
+                edges.add(edge)
+                lines.append(f"  {ids[owner]} --> {external_ids[key]}")
+
+    lines.extend(f"  {item}" for item in GRAPH_CLASS_DEFS)
+    return {
+        "mermaid": "\n".join(lines),
+        "nodes": len(ids) + len(external_ids),
+        "edges": len(edges),
+    }
+
+
+def _owner_from_evidence(profile: dict[str, Any], evidence: str) -> str:
+    path = (evidence or "").split(":")[0]
+    if not path:
+        return ""
+    for item in profile["files"]:
+        if item["path"] == path:
+            return item["class"]
+    return ""
+
+
+def _shared_owners(profile: dict[str, Any], item: dict[str, Any], evidence: str) -> list[str]:
+    owner = _owner_from_evidence(profile, evidence)
+    if owner:
+        return [owner]
+    if item["kind"] == "工具/公共类":
+        return [f["class"] for f in profile["files"] if item["name"] in f.get("imports", set())]
+    if item["kind"] == "跨流程依赖":
+        return [
+            f["class"]
+            for f in profile["files"]
+            if f.get("package") and f"{f['package']}.{f['class']}" == item["name"]
+        ]
+    return []
+
+
+def build_shared_graph(
+    old: dict[str, Any],
+    new: dict[str, Any],
+    shared: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """把新旧流程指向同一张表/配置/出口/公共类的依赖画成对照图。"""
+    if not shared:
+        return {"mermaid": 'flowchart LR\n  none["未发现共享依赖"]', "nodes": 1, "edges": 0}
+
+    priority = {"P0": 0, "P1": 1, "P2": 2}
+    items = sorted(shared, key=lambda item: (priority.get(item["risk"], 9), item["kind"], item["name"]))
+    limited = items[:20]
+    lines = ["flowchart LR"]
+    nodes: set[str] = set()
+    edges: set[tuple[str, str]] = set()
+
+    def ensure(node: str, label: str, style: str) -> None:
+        if node in nodes:
+            return
+        nodes.add(node)
+        lines.append(f'  {node}["{label}"]:::{style}')
+
+    for index, item in enumerate(limited):
+        shared_node = f"s{index}"
+        ensure(shared_node, f'{_graph_text(item["name"], 56)}<br/>{item["risk"]}', "shared")
+        for prefix, profile, evidence, style, role_label in (
+            ("o", old, item.get("old_evidence", ""), "oldnode", "旧"),
+            ("n", new, item.get("new_evidence", ""), "newnode", "新"),
+        ):
+            for owner in _shared_owners(profile, item, evidence)[:3]:
+                node = f"{prefix}_{_safe_id(owner)}"
+                ensure(node, f"{role_label}：{_graph_text(owner)}", style)
+                edge = (node, shared_node)
+                if edge in edges:
+                    continue
+                edges.add(edge)
+                lines.append(f"  {node} --> {shared_node}")
+
+    if len(items) > len(limited):
+        ensure("more", f"还有 {len(items) - len(limited)} 项共享依赖，见表格", "shared")
+    lines.extend(f"  {item}" for item in GRAPH_CLASS_DEFS)
+    return {"mermaid": "\n".join(lines), "nodes": len(nodes), "edges": len(edges)}
+
+
+def build_graphs(
+    old: dict[str, Any],
+    new: dict[str, Any],
+    shared: list[dict[str, Any]],
+) -> dict[str, Any]:
+    return {
+        "old": {"title": f"{old['name']}链路", **build_flow_graph(old)},
+        "new": {"title": f"{new['name']}链路", **build_flow_graph(new)},
+        "shared": {"title": "共享依赖", **build_shared_graph(old, new, shared)},
+    }
+
+
 def _flow_meta(profile: dict[str, Any]) -> dict[str, Any]:
     return {
         "name": profile["name"],
@@ -730,6 +915,7 @@ def build_flow_report(
         raise PreflightError("new_flow 未匹配到任何文件，请检查 entries / packages 配置")
     diff = compare_symbols(old["symbols"], new["symbols"])
     shared = shared_dependencies(old, new)
+    graphs = build_graphs(old, new, shared)
     dimensions = evaluate_dimensions(
         list(flow_config.get("dimensions") or []),
         old,
@@ -780,6 +966,7 @@ def build_flow_report(
         "diff": diff,
         "shared_dependencies": shared,
         "dimensions": dimensions,
+        "graphs": graphs,
         "roles": {"old": old["roles"], "new": new["roles"]},
         "regression": _build_regression(shared, diff, dimensions),
         "uncovered": uncovered,

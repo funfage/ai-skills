@@ -28,6 +28,10 @@ code{background:var(--code);padding:2px 5px;border-radius:4px;font-family:Consol
 .P0{background:#fee2e2;color:#b91c1c}.P1{background:#fef3c7;color:#b45309}.P2{background:#e5e7eb;color:#4b5563}
 .risk{font-size:16px;font-weight:700;color:var(--accent)}
 .note{color:var(--muted);font-size:12px}
+.diagram{background:#fbfdff;border:1px solid var(--border);border-radius:10px;padding:12px;overflow:auto}
+.mermaid{text-align:center;margin:0}
+details{margin:8px 0 4px}
+details pre{background:var(--code);padding:10px;border-radius:8px;overflow:auto;font-size:12px}
 .flows{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 .flow{border:1px solid var(--border);border-radius:10px;padding:14px 16px;background:#fbfdff}
 .flow h4{margin:0 0 8px;font-size:15px;color:#1e3a8a}
@@ -164,7 +168,24 @@ code{background:var(--code);padding:2px 5px;border-radius:4px;font-family:Consol
 </section>
 
 <section>
-<h2>五、回归与验证建议</h2>
+<h2>五、流程图对比</h2>
+<p class="note">粗粒度链路：类引用、字段注入和表/MQ/出口符号；反射、AOP、动态路由无法还原。浏览器可加载 Mermaid 时自动渲染，否则可直接查看源码。</p>
+
+<h3>5.1 旧流程链路（{{ report.graphs.old.nodes }} 节点 / {{ report.graphs.old.edges }} 条边）</h3>
+<div class="diagram"><pre class="mermaid">{{ report.graphs.old.mermaid }}</pre></div>
+<details class="no-print"><summary>Mermaid 源码</summary><pre><code>{{ report.graphs.old.mermaid }}</code></pre></details>
+
+<h3>5.2 新流程链路（{{ report.graphs.new.nodes }} 节点 / {{ report.graphs.new.edges }} 条边）</h3>
+<div class="diagram"><pre class="mermaid">{{ report.graphs.new.mermaid }}</pre></div>
+<details class="no-print"><summary>Mermaid 源码</summary><pre><code>{{ report.graphs.new.mermaid }}</code></pre></details>
+
+<h3>5.3 共享依赖（{{ report.graphs.shared.nodes }} 节点 / {{ report.graphs.shared.edges }} 条边）</h3>
+<div class="diagram"><pre class="mermaid">{{ report.graphs.shared.mermaid }}</pre></div>
+<details class="no-print"><summary>Mermaid 源码</summary><pre><code>{{ report.graphs.shared.mermaid }}</code></pre></details>
+</section>
+
+<section>
+<h2>六、回归与验证建议</h2>
 <table>
 <thead><tr><th>优先级</th><th>范围</th><th>原因</th><th>建议用例</th></tr></thead>
 <tbody>
@@ -176,7 +197,7 @@ code{background:var(--code);padding:2px 5px;border-radius:4px;font-family:Consol
 </section>
 
 <section>
-<h2>六、未覆盖与待确认</h2>
+<h2>七、未覆盖与待确认</h2>
 <ul>
 {% for item in report.uncovered %}
 <li><strong>{{ item.item }}</strong>：{{ item.reason }}</li>
@@ -186,5 +207,15 @@ code{background:var(--code);padding:2px 5px;border-radius:4px;font-family:Consol
 
 <p class="note">flow.yaml：<code>{{ report.meta.flow_file or "-" }}</code> · 生成工具：hx-impact-analysis {{ report.meta.skill_version }} · 模板 {{ report.meta.template_version }} · 结构差异需结合 prompts/flow-compare.md 做语义判断。</p>
 </div>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs";
+mermaid.initialize({
+  startOnLoad: true,
+  securityLevel: "loose",
+  theme: "base",
+  themeVariables: { fontFamily: "-apple-system, BlinkMacSystemFont, Microsoft YaHei, sans-serif" },
+  flowchart: { htmlLabels: true, curve: "basis" }
+});
+</script>
 </body>
 </html>

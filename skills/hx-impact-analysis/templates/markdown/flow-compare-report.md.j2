@@ -101,7 +101,29 @@
 {% endif %}
 {% endfor %}
 
-## 六、回归与验证建议
+## 六、流程图对比
+
+> 图为基于类引用、字段注入和表/出口符号生成的粗粒度链路，反射、AOP、动态路由无法还原。
+
+### 6.1 旧流程链路（{{ report.graphs.old.nodes }} 节点 / {{ report.graphs.old.edges }} 条边）
+
+```mermaid
+{{ report.graphs.old.mermaid }}
+```
+
+### 6.2 新流程链路（{{ report.graphs.new.nodes }} 节点 / {{ report.graphs.new.edges }} 条边）
+
+```mermaid
+{{ report.graphs.new.mermaid }}
+```
+
+### 6.3 共享依赖（{{ report.graphs.shared.nodes }} 节点 / {{ report.graphs.shared.edges }} 条边）
+
+```mermaid
+{{ report.graphs.shared.mermaid }}
+```
+
+## 七、回归与验证建议
 
 | 优先级 | 范围 | 原因 | 建议用例 |
 |---|---|---|---|
@@ -109,13 +131,13 @@
 | {{ item.priority }} | {{ item.scope }} | {{ item.reason }} | {{ item.cases | join("；") }} |
 {% endfor %}
 
-## 七、未覆盖与待确认
+## 八、未覆盖与待确认
 
 {% for item in report.uncovered %}
 - **{{ item.item }}**：{{ item.reason }}
 {% endfor %}
 
-## 八、附录
+## 九、附录
 
 - flow.yaml：`{{ report.meta.flow_file or "-" }}`
 - 代码快照：{{ report.meta.head_ref }}（{{ report.meta.head_sha[:8] or "-" }}），分支 {{ report.meta.branch or "-" }}
