@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.4
+
+- 修复 HTML 报告表格错位：长文件路径挤压“类型/说明”列导致逐字换行；
+- 表格改为 `table-layout: fixed` 并为每张表设置 `colgroup` 列宽；
+- 单元格和 `code` 增加 `word-break` / `overflow-wrap`，长路径可在列内换行；
+- 已用浏览器验证共享依赖表格无逐字换行、无水平溢出。
+
 ## 0.2.3
 
 - 修正流程角色判定：`entries` 仅用于圈定范围，入口角色由 `@RestController`/`@Controller` 或类名推断，避免 Service/Repository 被误标为入口；

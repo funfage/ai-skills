@@ -19,11 +19,11 @@ header p{margin:0;opacity:.9}
 section{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:20px 22px;margin:16px 0}
 h2{margin:0 0 14px;padding-bottom:8px;border-bottom:2px solid var(--accent-soft);font-size:19px}
 h3{margin:18px 0 10px;font-size:15px;color:#1e3a8a}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{border:1px solid var(--border);padding:8px 10px;text-align:left;vertical-align:top}
-th{background:#f1f5f9;font-weight:600;white-space:nowrap}
+table{width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed}
+th,td{border:1px solid var(--border);padding:8px 10px;text-align:left;vertical-align:top;word-break:break-word;overflow-wrap:anywhere}
+th{background:#f1f5f9;font-weight:600;white-space:normal}
 tr:nth-child(even) td{background:#fafafa}
-code{background:var(--code);padding:2px 5px;border-radius:4px;font-family:Consolas,Monaco,monospace;font-size:12px}
+code{background:var(--code);padding:2px 5px;border-radius:4px;font-family:Consolas,Monaco,monospace;font-size:12px;word-break:break-all;white-space:normal}
 .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600}
 .P0{background:#fee2e2;color:#b91c1c}.P1{background:#fef3c7;color:#b45309}.P2{background:#e5e7eb;color:#4b5563}
 .risk{font-size:16px;font-weight:700;color:var(--accent)}
@@ -92,6 +92,7 @@ details pre{background:var(--code);padding:10px;border-radius:8px;overflow:auto;
 <h2>二、符号差异</h2>
 <h3>仅旧流程存在（{{ report.diff.only_old | length }}）</h3>
 <table>
+<colgroup><col style="width:9%"><col style="width:24%"><col style="width:8%"><col style="width:31%"><col style="width:28%"></colgroup>
 <thead><tr><th>类型</th><th>名称</th><th>角色</th><th>位置</th><th>说明</th></tr></thead>
 <tbody>
 {% for item in report.diff.only_old %}
@@ -104,6 +105,7 @@ details pre{background:var(--code);padding:10px;border-radius:8px;overflow:auto;
 
 <h3>仅新流程存在（{{ report.diff.only_new | length }}）</h3>
 <table>
+<colgroup><col style="width:9%"><col style="width:24%"><col style="width:8%"><col style="width:31%"><col style="width:28%"></colgroup>
 <thead><tr><th>类型</th><th>名称</th><th>角色</th><th>位置</th><th>说明</th></tr></thead>
 <tbody>
 {% for item in report.diff.only_new %}
@@ -116,6 +118,7 @@ details pre{background:var(--code);padding:10px;border-radius:8px;overflow:auto;
 
 <h3>同名不同（{{ report.diff.changed | length }}）</h3>
 <table>
+<colgroup><col style="width:7%"><col style="width:18%"><col style="width:27%"><col style="width:27%"><col style="width:21%"></colgroup>
 <thead><tr><th>类型</th><th>名称</th><th>旧位置</th><th>新位置</th><th>差异</th></tr></thead>
 <tbody>
 {% for item in report.diff.changed %}
@@ -131,6 +134,7 @@ details pre{background:var(--code);padding:10px;border-radius:8px;overflow:auto;
 <h2>三、共享依赖与并存风险</h2>
 <p class="note">共享表、配置、MQ、出口或公共类在新旧流程并存期间最容易互相影响，优先核对。</p>
 <table>
+<colgroup><col style="width:8%"><col style="width:21%"><col style="width:6%"><col style="width:24%"><col style="width:24%"><col style="width:17%"></colgroup>
 <thead><tr><th>类型</th><th>名称</th><th>风险</th><th>旧流程证据</th><th>新流程证据</th><th>说明</th></tr></thead>
 <tbody>
 {% for item in report.shared_dependencies %}
@@ -145,6 +149,7 @@ details pre{background:var(--code);padding:10px;border-radius:8px;overflow:auto;
 <section>
 <h2>四、维度对比</h2>
 <table>
+<colgroup><col style="width:8%"><col style="width:23%"><col style="width:23%"><col style="width:14%"><col style="width:14%"><col style="width:18%"></colgroup>
 <thead><tr><th>维度</th><th>旧流程</th><th>新流程</th><th>仅旧有</th><th>仅新有</th><th>摘要</th></tr></thead>
 <tbody>
 {% for item in report.dimensions %}
@@ -187,6 +192,7 @@ details pre{background:var(--code);padding:10px;border-radius:8px;overflow:auto;
 <section>
 <h2>六、回归与验证建议</h2>
 <table>
+<colgroup><col style="width:7%"><col style="width:22%"><col style="width:26%"><col style="width:45%"></colgroup>
 <thead><tr><th>优先级</th><th>范围</th><th>原因</th><th>建议用例</th></tr></thead>
 <tbody>
 {% for item in report.regression %}

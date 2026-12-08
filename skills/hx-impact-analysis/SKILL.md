@@ -1,9 +1,9 @@
 ---
 name: hx-impact-analysis
 description: 分析 Java/Spring/MyBatis 变更的影响范围，也支持同仓库并存的新旧流程对比，输出受影响入口、调用方、数据、配置和回归范围。
-version: 0.2.3
+version: 0.2.4
 schema_version: "1.0"
-template_version: 0.2.3
+template_version: 0.2.4
 runtime: python3
 dependencies:
   - openpyxl>=3.1
@@ -173,6 +173,6 @@ flow-output/
 
 ## 版本
 
-- skill：0.2.3
+- skill：0.2.4
 - schema：1.0
-- 模板：0.2.3
+- 模板：0.2.4
