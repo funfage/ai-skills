@@ -91,8 +91,10 @@ def run_flow_compare(args: argparse.Namespace, repo: Path, out_dir: Path) -> int
             report,
             skill_dir / "templates/html/flow-compare-report.html.j2",
             out_dir / "flow-compare-report.html",
+            asset_dir=skill_dir / "templates/html/assets",
         )
         outputs.append("flow-compare-report.html")
+        outputs.append("assets/mermaid.min.js")
     if "xlsx" in formats:
         render_flow_excel(
             report,

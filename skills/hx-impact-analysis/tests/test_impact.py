@@ -242,13 +242,20 @@ demo:
 
         out = self.repo / "flow-out"
         render_markdown(report, SCRIPTS.parent / "templates/markdown/flow-compare-report.md.j2", out / "flow.md")
-        render_html(report, SCRIPTS.parent / "templates/html/flow-compare-report.html.j2", out / "flow.html")
+        render_html(
+            report,
+            SCRIPTS.parent / "templates/html/flow-compare-report.html.j2",
+            out / "flow.html",
+            asset_dir=SCRIPTS.parent / "templates/html/assets",
+        )
         render_flow_excel(report, out / "flow.xlsx", SCRIPTS.parent / "templates/excel/excel_style.yaml")
         markdown_text = (out / "flow.md").read_text(encoding="utf-8")
         html_text = (out / "flow.html").read_text(encoding="utf-8")
         self.assertIn("共享依赖", markdown_text)
         self.assertIn("```mermaid", markdown_text)
         self.assertIn('class="mermaid"', html_text)
+        self.assertIn("assets/mermaid.min.js", html_text)
+        self.assertTrue((out / "assets/mermaid.min.js").stat().st_size > 0)
         self.assertTrue((out / "flow.xlsx").stat().st_size > 0)
 
 

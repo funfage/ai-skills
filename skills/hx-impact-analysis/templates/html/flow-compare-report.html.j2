@@ -169,7 +169,7 @@ details pre{background:var(--code);padding:10px;border-radius:8px;overflow:auto;
 
 <section>
 <h2>五、流程图对比</h2>
-<p class="note">粗粒度链路：类引用、字段注入和表/MQ/出口符号；反射、AOP、动态路由无法还原。浏览器可加载 Mermaid 时自动渲染，否则可直接查看源码。</p>
+<p class="note">粗粒度链路：类引用、字段注入和表/MQ/出口符号；反射、AOP、动态路由无法还原。已内置 mermaid.min.js，离线打开自动渲染；若单独拷贝 HTML 而缺少 assets 目录，可查看下方源码。</p>
 
 <h3>5.1 旧流程链路（{{ report.graphs.old.nodes }} 节点 / {{ report.graphs.old.edges }} 条边）</h3>
 <div class="diagram"><pre class="mermaid">{{ report.graphs.old.mermaid }}</pre></div>
@@ -207,15 +207,17 @@ details pre{background:var(--code);padding:10px;border-radius:8px;overflow:auto;
 
 <p class="note">flow.yaml：<code>{{ report.meta.flow_file or "-" }}</code> · 生成工具：hx-impact-analysis {{ report.meta.skill_version }} · 模板 {{ report.meta.template_version }} · 结构差异需结合 prompts/flow-compare.md 做语义判断。</p>
 </div>
-<script type="module">
-import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs";
-mermaid.initialize({
-  startOnLoad: true,
-  securityLevel: "loose",
-  theme: "base",
-  themeVariables: { fontFamily: "-apple-system, BlinkMacSystemFont, Microsoft YaHei, sans-serif" },
-  flowchart: { htmlLabels: true, curve: "basis" }
-});
+<script src="assets/mermaid.min.js"></script>
+<script>
+if (window.mermaid) {
+  mermaid.initialize({
+    startOnLoad: true,
+    securityLevel: "loose",
+    theme: "base",
+    themeVariables: { fontFamily: "-apple-system, BlinkMacSystemFont, Microsoft YaHei, sans-serif" },
+    flowchart: { htmlLabels: true, curve: "basis" }
+  });
+}
 </script>
 </body>
 </html>

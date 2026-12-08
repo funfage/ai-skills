@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2
+
+- 内置 Mermaid v10 `mermaid.min.js`（约 3.2 MB），HTML 报告改为离线渲染，不再依赖 CDN；
+- 渲染 HTML 时自动把 `templates/html/assets` 复制到输出目录 `assets/`；
+- 单独分发 HTML 时若缺少 assets，页面保留 Mermaid 源码折叠区作为降级；
+- 安装包体积由约 41 KB 增至约 1 MB。
+
 ## 0.2.1
 
 - flow-compare 新增 Mermaid 流程图对比：旧流程链路、新流程链路、共享依赖三张图；
