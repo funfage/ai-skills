@@ -16,7 +16,7 @@
 | 项目 | 旧流程 | 新流程 |
 |---|---|---|
 | 名称 | {{ report.flows.old.name }} | {{ report.flows.new.name }} |
-| 入口 | {{ report.flows.old.entries | join("、") or "-" }} | {{ report.flows.new.entries | join("、") or "-" }} |
+| 范围类 | {{ report.flows.old.entries | join("、") or "-" }} | {{ report.flows.new.entries | join("、") or "-" }} |
 | 包路径 | {{ report.flows.old.packages | join("、") or "-" }} | {{ report.flows.new.packages | join("、") or "-" }} |
 | 文件数 | {{ report.flows.old.file_count }} | {{ report.flows.new.file_count }} |
 | 符号数 | {{ report.flows.old.symbol_count }} | {{ report.flows.new.symbol_count }} |

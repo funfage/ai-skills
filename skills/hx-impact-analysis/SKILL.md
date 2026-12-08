@@ -1,9 +1,9 @@
 ---
 name: hx-impact-analysis
 description: 分析 Java/Spring/MyBatis 变更的影响范围，也支持同仓库并存的新旧流程对比，输出受影响入口、调用方、数据、配置和回归范围。
-version: 0.2.2
+version: 0.2.3
 schema_version: "1.0"
-template_version: 0.2.2
+template_version: 0.2.3
 runtime: python3
 dependencies:
   - openpyxl>=3.1
@@ -122,7 +122,7 @@ python3.12 scripts/analyze.py \
 
 ### 工具做什么
 
-1. 按 `entries` / `packages` 选中新旧两侧文件；
+1. 按 `entries`（类名范围）/ `packages`（包范围）选中新旧两侧文件；入口角色由注解或类名推断，不由 `entries` 强制指定；
 2. 提取类、方法、路由、配置键、表、MQ、定时任务、HTTP 出口、常量，并推断角色（入口/编排/处理器/数据访问/配置/工具/流水/报文）；
 3. 计算仅旧有、仅新有、同名不同；
 4. 检测共享表、配置键、MQ、出口和公共类，标记并存风险；
@@ -173,6 +173,6 @@ flow-output/
 
 ## 版本
 
-- skill：0.2.2
+- skill：0.2.3
 - schema：1.0
-- 模板：0.2.2
+- 模板：0.2.3

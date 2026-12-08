@@ -155,15 +155,14 @@ def _join_path(base: str, path: str) -> str:
 def _scan_java(
     path: str,
     text: str,
-    entries: set[str],
 ) -> tuple[dict[str, Any], set[str], set[str], set[str]]:
     package_match = PACKAGE_RE.search(text)
     package = package_match.group(1) if package_match else ""
     class_match = CLASS_RE.search(text)
     class_name = class_match.group(1) if class_match else Path(path).stem
     class_line = _line_of(text, class_match.start()) if class_match else 1
-    is_entry = class_name in entries or bool(re.search(r"@(RestController|Controller)\b", text))
-    role = "入口" if is_entry else _infer_role(class_name, text)
+    is_entry = bool(re.search(r"@(RestController|Controller)\b", text))
+    role = _infer_role(class_name, text)
 
     symbols: list[dict[str, Any]] = [
         _sym("class", class_name, path, class_line, role=role, detail=package or Path(path).stem, package=package)
@@ -365,7 +364,7 @@ def extract_flow(repo: Path, flow: dict[str, Any]) -> dict[str, Any]:
         if not in_scope:
             continue
         if suffix == ".java":
-            profile, file_imports, keys, prefixes = _scan_java(path, text, entries)
+            profile, file_imports, keys, prefixes = _scan_java(path, text)
             imports |= file_imports
             config_keys |= keys
             config_prefixes |= prefixes

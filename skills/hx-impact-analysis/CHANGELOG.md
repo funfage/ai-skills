@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3
+
+- 修正流程角色判定：`entries` 仅用于圈定范围，入口角色由 `@RestController`/`@Controller` 或类名推断，避免 Service/Repository 被误标为入口；
+- 报告和 Excel 中的“入口”标签调整为“范围类”；
+- 用 `java-exam` 项目完成一次真实仓库的并存流程对比验证。
+
 ## 0.2.2
 
 - 内置 Mermaid v10 `mermaid.min.js`（约 3.2 MB），HTML 报告改为离线渲染，不再依赖 CDN；

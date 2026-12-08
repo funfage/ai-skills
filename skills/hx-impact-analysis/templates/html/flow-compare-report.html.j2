@@ -61,7 +61,7 @@ details pre{background:var(--code);padding:10px;border-radius:8px;overflow:auto;
 <div class="flows">
 <div class="flow">
 <h4>旧流程：{{ report.flows.old.name }}</h4>
-<p><strong>入口：</strong>{{ report.flows.old.entries | join("、") or "-" }}<br>
+<p><strong>范围类：</strong>{{ report.flows.old.entries | join("、") or "-" }}<br>
 <strong>包路径：</strong>{{ report.flows.old.packages | join("、") or "-" }}<br>
 <strong>规模：</strong>{{ report.flows.old.file_count }} 个文件 / {{ report.flows.old.symbol_count }} 个符号</p>
 <ul>
@@ -74,7 +74,7 @@ details pre{background:var(--code);padding:10px;border-radius:8px;overflow:auto;
 </div>
 <div class="flow">
 <h4>新流程：{{ report.flows.new.name }}</h4>
-<p><strong>入口：</strong>{{ report.flows.new.entries | join("、") or "-" }}<br>
+<p><strong>范围类：</strong>{{ report.flows.new.entries | join("、") or "-" }}<br>
 <strong>包路径：</strong>{{ report.flows.new.packages | join("、") or "-" }}<br>
 <strong>规模：</strong>{{ report.flows.new.file_count }} 个文件 / {{ report.flows.new.symbol_count }} 个符号</p>
 <ul>

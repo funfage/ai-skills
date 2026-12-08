@@ -12,9 +12,9 @@ from typing import Any
 
 import yaml
 
-SKILL_VERSION = "0.2.2"
+SKILL_VERSION = "0.2.3"
 SCHEMA_VERSION = "1.0"
-TEMPLATE_VERSION = "0.2.2"
+TEMPLATE_VERSION = "0.2.3"
 
 EXCLUDE_DIRS = {".git", "target", "build", "out", "dist", "node_modules", ".idea", ".venv", "__pycache__"}
 EXCLUDE_PATTERNS = ["*.lock", "*.log", "*.min.js", "*.min.css", "*.class", "*.jar", "*.war"]

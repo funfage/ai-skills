@@ -10,3 +10,4 @@
 | hx-impact-analysis | 0.2.0 | hx-impact-analysis/v0.2.0 | 2026-12-08 | 新增 flow-compare 模式：同仓库并存新旧流程结构对比、共享依赖与并存风险 |
 | hx-impact-analysis | 0.2.1 | hx-impact-analysis/v0.2.1 | 2026-12-08 | flow-compare 新增 Mermaid 流程图对比：旧/新链路与共享依赖图 |
 | hx-impact-analysis | 0.2.2 | hx-impact-analysis/v0.2.2 | 2026-12-08 | 内置 mermaid.min.js，HTML 流程图改为离线渲染 |
+| hx-impact-analysis | 0.2.3 | hx-impact-analysis/v0.2.3 | 2026-12-08 | 修正流程角色判定，entries 仅圈定范围；完成 java-exam 真实项目验证 |
