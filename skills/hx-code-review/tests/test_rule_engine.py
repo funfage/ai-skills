@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from rule_engine import scan  # noqa: E402
+from rule_engine import parse_java_methods, scan  # noqa: E402
 
 
 class RuleEngineTest(unittest.TestCase):
@@ -554,6 +554,197 @@ class RuleEngineTest(unittest.TestCase):
             findings = scan(repo, context, ROOT / "rules")
             sql001_lines = [f["line"] for f in findings if f["rule_id"] == "SQL-001"]
             self.assertEqual(sql001_lines, [5])
+
+    def test_parser_supports_multiline_signature_and_types(self) -> None:
+        lines = [
+            "public class PayService extends BaseService implements PayHandler {",
+            "  @Transactional(",
+            "      rollbackFor = Exception.class",
+            "  )",
+            "  public BigDecimal transfer(",
+            "      String from,",
+            "      double amount",
+            "  ) throws Exception {",
+            "    BigDecimal fee = BigDecimal.ZERO;",
+            "    return fee;",
+            "  }",
+            "}",
+        ]
+        methods = parse_java_methods(lines)
+        self.assertEqual(len(methods), 1)
+        method = methods[0]
+        self.assertEqual(method["name"], "transfer")
+        self.assertEqual(method["return_type"], "BigDecimal")
+        self.assertEqual([p["type"] for p in method["params"]], ["String", "double"])
+        self.assertEqual(method["class_extends"], ["BaseService"])
+        self.assertEqual(method["class_implements"], ["PayHandler"])
+        self.assertTrue(any("Transactional" in item for item in method["annotations"]))
+        self.assertEqual(method["variables"].get("fee"), "BigDecimal")
+
+    def test_multiline_rule_matches_across_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/LockService.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class LockService {",
+                        "  public void lock(String key) {",
+                        "    Boolean ok = redisTemplate.opsForValue().setIfAbsent(key, \"1\");",
+                        "    if (Boolean.TRUE.equals(ok)) {",
+                        "      redisTemplate.expire(key, 30, TimeUnit.SECONDS);",
+                        "    }",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            rule_dir = repo / "rules"
+            rule_dir.mkdir()
+            (rule_dir / "test.yaml").write_text(
+                "version: 1\n"
+                "rules:\n"
+                "  - id: TEST-MULTI\n"
+                "    title: 跨行加锁与过期\n"
+                "    severity: high\n"
+                "    category: 测试\n"
+                "    applies_to: [\".java\"]\n"
+                "    scope: method\n"
+                "    multiline: true\n"
+                "    pattern: 'setIfAbsent[\\s\\S]{0,120}expire'\n"
+                "    enabled: true\n",
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/LockService.java",
+                        "added_lines": list(range(1, 9)),
+                    }
+                ]
+            }
+            findings = scan(repo, context, rule_dir)
+            self.assertEqual([f["line"] for f in findings], [3])
+
+    def test_param_type_pattern_limits_rule_to_matching_signature(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/TransferService.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class TransferService {",
+                        "  public void transfer(String id, double amount) {",
+                        "    repository.save(id);",
+                        "  }",
+                        "  public void transferSafe(String id, BigDecimal amount) {",
+                        "    repository.save(id);",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            rule_dir = repo / "rules"
+            rule_dir.mkdir()
+            (rule_dir / "test.yaml").write_text(
+                "version: 1\n"
+                "rules:\n"
+                "  - id: TEST-PARAM\n"
+                "    title: 金额参数为浮点类型\n"
+                "    severity: high\n"
+                "    category: 测试\n"
+                "    applies_to: [\".java\"]\n"
+                "    scope: method\n"
+                "    method_name: '(?i)transfer'\n"
+                "    param_type_pattern: 'double|float'\n"
+                "    pattern: 'save\\s*\\('\n"
+                "    enabled: true\n",
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/TransferService.java",
+                        "added_lines": list(range(1, 9)),
+                    }
+                ]
+            }
+            findings = scan(repo, context, rule_dir)
+            self.assertEqual([f["line"] for f in findings], [3])
+
+    def test_type_and_hierarchy_patterns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/PayService.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class PayService implements PayHandler {",
+                        "  public BigDecimal calc() {",
+                        "    double amount = 1.0;",
+                        "    repository.save(amount);",
+                        "    return BigDecimal.ONE.divide(BigDecimal.TEN);",
+                        "  }",
+                        "  public void handle() {",
+                        "    handler.handle();",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            rule_dir = repo / "rules"
+            rule_dir.mkdir()
+            (rule_dir / "test.yaml").write_text(
+                "version: 1\n"
+                "rules:\n"
+                "  - id: TEST-RET\n"
+                "    title: 返回 BigDecimal 的除法\n"
+                "    severity: medium\n"
+                "    category: 测试\n"
+                "    applies_to: [\".java\"]\n"
+                "    scope: method\n"
+                "    return_type_pattern: 'BigDecimal'\n"
+                "    pattern: 'divide\\s*\\('\n"
+                "    enabled: true\n"
+                "  - id: TEST-VAR\n"
+                "    title: 方法内存在浮点金额变量\n"
+                "    severity: medium\n"
+                "    category: 测试\n"
+                "    applies_to: [\".java\"]\n"
+                "    scope: method\n"
+                "    variable_type_pattern: 'double|float'\n"
+                "    pattern: 'save\\s*\\('\n"
+                "    enabled: true\n"
+                "  - id: TEST-IMPL\n"
+                "    title: 实现指定接口\n"
+                "    severity: low\n"
+                "    category: 测试\n"
+                "    applies_to: [\".java\"]\n"
+                "    scope: method\n"
+                "    class_implements_pattern: 'PayHandler'\n"
+                "    pattern: 'handle\\s*\\('\n"
+                "    enabled: true\n",
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/PayService.java",
+                        "added_lines": list(range(1, 11)),
+                    }
+                ]
+            }
+            findings = scan(repo, context, rule_dir)
+            by_rule = {f["rule_id"]: f["line"] for f in findings}
+            self.assertEqual(by_rule.get("TEST-RET"), 5)
+            self.assertEqual(by_rule.get("TEST-VAR"), 4)
+            self.assertEqual(by_rule.get("TEST-IMPL"), 8)
 
 
 if __name__ == "__main__":

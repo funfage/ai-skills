@@ -19,8 +19,8 @@ rules:
     category: 微服务治理
     applies_to: [".java"]
     scope: method
-    pattern: '(?:setIfAbsent|setNX|setnx)\s*\('
-    near_pattern: '(?:\.expire|\.pexpire)\s*\('
+    multiline: true
+    pattern: '(?:setIfAbsent|setNX|setnx)\s*\([^;]*;[\s\S]{0,400}?(?:\.expire|\.pexpire)\s*\('
     message: 先 setIfAbsent 再单独 expire，两步之间进程退出会导致锁永不过期。
     impact: 死锁后相关交易长期无法处理，只能人工清理。
     suggestion: 使用带超时的原子命令，例如 setIfAbsent(key, value, timeout, unit) 或 SET key value NX PX。

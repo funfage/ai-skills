@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.0
+
+- 规则引擎升级为结构化代码模式识别：
+  - 支持多行方法签名、多行注解、参数类型、返回类型、局部变量类型、`extends`/`implements`；
+  - 新增 `return_type_pattern`、`param_type_pattern`、`variable_type_pattern`、`class_extends_pattern`、`class_implements_pattern`；
+  - 新增 `multiline`/`dotall`，支持跨行调用链和顺序模式，命中定位到起始行；
+  - `min_occurrences` 按实际匹配次数统计，同一行多次写操作也会计入；
+- `MS-011` 改为跨行顺序匹配，避免 `expire` 出现在加锁之前时误报；
+- 新增多行签名、跨行匹配、参数类型、返回类型、接口实现关系测试。
+
 ## 1.2.2
 
 - 用两个金融开源仓库做案例校准：banking-microservices（130 个 Java 文件）、e-wallet（65 个）；

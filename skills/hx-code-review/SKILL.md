@@ -1,7 +1,7 @@
 ---
 name: hx-code-review
 description: 基于 git diff 的 Java/Spring/MyBatis 代码评审，输出 Markdown、Excel、HTML。
-version: 1.2.2
+version: 1.3.0
 schema_version: "1.0"
 template_version: 1.0.0
 runtime: python3
@@ -93,7 +93,31 @@ python3 scripts/review.py \
 - MyBatis/SQL：`${}` 注入、`SELECT *`、前导通配符、无列名 INSERT、无 WHERE 更新/删除；
 - 安全：硬编码密钥、弱哈希、随机数、敏感日志、信任所有证书、SQL 拼接、反序列化、跨域通配。
 
-规则字段支持 `scope: method`、`method_name`、`method_annotations_present`、`method_annotations_absent`、`min_occurrences`、`exclude_pattern`，用于在方法级判断事务、幂等和注解。
+规则字段支持 `scope: method`、`method_name`、`return_type_pattern`、`param_type_pattern`、`variable_type_pattern`、`class_extends_pattern`、`class_implements_pattern`、`method_annotations_present`、`method_annotations_absent`、`multiline`、`dotall`、`min_occurrences`、`exclude_pattern`，用于方法级、类型级和跨行模式判断。
+
+复杂模式示例：
+
+```yaml
+# 跨行匹配：加锁后单独设置过期时间
+- id: DEMO-001
+  scope: method
+  multiline: true
+  pattern: '(?:setIfAbsent|setNX)\s*\([^;]*;[\s\S]{0,400}?(?:\.expire|\.pexpire)\s*\('
+
+# 签名类型：double/float 金额参数
+- id: DEMO-002
+  scope: method
+  param_type_pattern: 'double|float'
+  pattern: 'save\s*\('
+
+# 继承关系：只检查实现指定接口的类
+- id: DEMO-003
+  scope: method
+  class_implements_pattern: 'PayHandler'
+  pattern: 'handle\s*\('
+```
+
+跨行模式在方法文本上匹配，命中位置取匹配起始行；`min_occurrences` 按实际匹配次数计数，同一行多次写操作也会计入。
 
 注释行默认跳过，避免示例地址和注释代码造成误报。规则结果必须带文件、行号、代码证据；没有证据的规则命中不进入正式清单。
 
@@ -197,6 +221,6 @@ python3 scripts/review.py \
 
 ## 版本
 
-- skill：1.2.2
+- skill：1.3.0
 - schema：1.0
 - 模板：1.0.0
