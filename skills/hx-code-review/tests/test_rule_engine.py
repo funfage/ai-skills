@@ -174,7 +174,7 @@ class RuleEngineTest(unittest.TestCase):
                 "\n".join(
                     [
                         "public class LedgerService {",
-                        "  public void post(Ledger l) {",
+                        "  public void posting(Ledger l) {",
                         "    ledgerMapper.insert(l);",
                         "    balanceMapper.update(l);",
                         "  }",
@@ -255,6 +255,7 @@ class RuleEngineTest(unittest.TestCase):
                     [
                         "public class RemoteService {",
                         "  public void call() {",
+                        "    registry.addMapping(\"/**\").allowedOriginPatterns(\"http://localhost:*\");",
                         "    // http://legacy-pay:8080/api",
                         "    String url = \"http://10.1.2.3:8080/api\";",
                         "    restTemplate.getForObject(url, String.class);",
@@ -268,13 +269,44 @@ class RuleEngineTest(unittest.TestCase):
                 "files": [
                     {
                         "path": "src/main/java/com/example/RemoteService.java",
-                        "added_lines": [3, 4, 5],
+                        "added_lines": [3, 4, 5, 6],
                     }
                 ]
             }
             findings = scan(repo, context, ROOT / "rules")
             ms005 = [f for f in findings if f["rule_id"] == "MS-005"]
-            self.assertEqual([f["line"] for f in ms005], [4])
+            self.assertEqual([f["line"] for f in ms005], [5])
+
+    def test_method_declaration_is_not_counted_as_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/Cleanup.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class Cleanup {",
+                        "  private static void deleteQuietly(Path path) {",
+                        "    Files.deleteIfExists(path);",
+                        "  }",
+                        "  public void cleanup() {",
+                        "    deleteQuietly(path);",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/Cleanup.java",
+                        "added_lines": list(range(1, 9)),
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules")
+            self.assertNotIn("BA-001", {f["rule_id"] for f in findings})
 
     def test_distributed_lock_rule(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

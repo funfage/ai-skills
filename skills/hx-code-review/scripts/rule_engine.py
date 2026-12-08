@@ -275,7 +275,7 @@ def scan(repo: Path, context: dict[str, Any], rule_dir: Path) -> list[dict[str, 
                 if min_occurrences:
                     if not method:
                         continue
-                    body = lines[method["decl_line"] - 1:method["end_line"]]
+                    body = lines[method["decl_line"]:method["end_line"]]
                     if sum(1 for item in body if regex.search(item)) < min_occurrences:
                         continue
 

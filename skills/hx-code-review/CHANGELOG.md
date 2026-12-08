@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1
+
+- 用 java-exam 全量 38 个 Java 文件做真实仓库校准，新规则误报从 17 条降到 2 条；
+- `min_occurrences` 不再把方法声明行计入写操作次数，修复 `deleteQuietly`、`updateWrongBook` 等方法声明误报；
+- 账务规则的方法名范围去掉过宽的 `book`/`post`，避免误命中错题本、普通 POST 方法；
+- `MS-005` 排除 CORS 通配来源地址。
+
 ## 1.2.0
 
 - 新增 `microservice-baseline.yaml`，低误报优先的微服务规则 6 条：

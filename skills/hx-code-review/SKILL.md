@@ -1,7 +1,7 @@
 ---
 name: hx-code-review
 description: 基于 git diff 的 Java/Spring/MyBatis 代码评审，输出 Markdown、Excel、HTML。
-version: 1.2.0
+version: 1.2.1
 schema_version: "1.0"
 template_version: 1.0.0
 runtime: python3
@@ -197,6 +197,6 @@ python3 scripts/review.py \
 
 ## 版本
 
-- skill：1.2.0
+- skill：1.2.1
 - schema：1.0
 - 模板：1.0.0

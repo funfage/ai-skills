@@ -21,7 +21,7 @@ rules:
     category: 账务一致性
     applies_to: [".java"]
     scope: method
-    method_name: '(?i)(account|ledger|voucher|post|settle|repay|transfer|recon|book)'
+    method_name: '(?i)(account|ledger|voucher|posting|settle|repay|transfer|recon)'
     pattern: '(?:insert|update|save)\w*\s*\('
     absent_pattern: '(?i)(idempot|requestId|bizNo|serialNo|txnNo|unique|lock)'
     message: 账务类方法执行写操作，但方法内没有看到幂等键、唯一约束或锁。
@@ -64,7 +64,7 @@ rules:
     category: 账务日期
     applies_to: [".java"]
     scope: method
-    method_name: '(?i)(account|ledger|voucher|post|settle|repay|transfer|recon|book)'
+    method_name: '(?i)(account|ledger|voucher|posting|settle|repay|transfer|recon)'
     pattern: '(?:new\s+Date\s*\(|LocalDate(?:Time)?\.now\s*\(|System\.currentTimeMillis\s*\()'
     message: 账务方法直接使用系统当前时间，未使用会计日期或业务日期。
     impact: 日终、跨日切和补账场景可能记入错误账期。
@@ -107,8 +107,9 @@ rules:
     category: 批处理
     applies_to: [".java"]
     scope: method
+    method_name: '(?i)(account|ledger|voucher|posting|settle|repay|transfer|recon)'
     pattern: 'for\s*\(|while\s*\('
-    near_pattern: '(?:insert|update|save|post|account)\w*\s*\('
+    near_pattern: '(?:insert|update|save|posting|account)\w*\s*\('
     message: 循环内逐笔执行账务写操作，事务、性能和失败补偿都需要额外确认。
     impact: 大批量时数据库压力大，部分成功时难以保证整体一致性。
     suggestion: 优先批量写入；无法批量时明确分片、事务边界、断点续跑和补偿机制。
