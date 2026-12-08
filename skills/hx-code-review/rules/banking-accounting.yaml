@@ -1,0 +1,116 @@
+version: 1
+rules:
+  - id: BA-001
+    title: 多写操作缺少事务边界
+    severity: high
+    category: 账务一致性
+    applies_to: [".java"]
+    scope: method
+    pattern: '(?:insert|update|delete|save|batchUpdate|reduce|increase|release|lock)\w*\s*\('
+    min_occurrences: 2
+    method_annotations_absent: ["Transactional"]
+    message: 同一方法内存在多次写操作，但方法或类上没有 @Transactional。
+    impact: 部分写成功、部分失败时数据不一致，账务和业务状态可能错位。
+    suggestion: 在 public 业务方法或类上声明事务，明确 rollbackFor；避免同类自调用导致事务失效。
+    confidence: medium
+    enabled: true
+
+  - id: BA-002
+    title: 账务写操作缺少幂等控制
+    severity: high
+    category: 账务一致性
+    applies_to: [".java"]
+    scope: method
+    method_name: '(?i)(account|ledger|voucher|post|settle|repay|transfer|recon|book)'
+    pattern: '(?:insert|update|save)\w*\s*\('
+    absent_pattern: '(?i)(idempot|requestId|bizNo|serialNo|txnNo|unique|lock)'
+    message: 账务类方法执行写操作，但方法内没有看到幂等键、唯一约束或锁。
+    impact: 重复请求、消息重投或人工重试可能造成重复记账。
+    suggestion: 使用业务唯一键 + 唯一索引，或状态条件更新并校验影响行数；必要时加分布式锁。
+    confidence: medium
+    enabled: true
+
+  - id: BA-003
+    title: 冲正/红冲未引用原流水
+    severity: high
+    category: 账务一致性
+    applies_to: [".java"]
+    scope: method
+    method_name: '(?i)(reverse|chargeback|rollback|red|writeOff|cancel)'
+    pattern: '(?:insert|update|save)\w*\s*\('
+    absent_pattern: '(?i)(orig|original|source|ref|parent)'
+    message: 冲正、红冲或撤销方法写账务数据，但没有引用原交易流水或原凭证。
+    impact: 无法追溯冲正关系，重复冲正或冲错账时难以发现。
+    suggestion: 记录原流水号、原凭证号或原交易号，并校验原交易状态和可冲正金额。
+    confidence: medium
+    enabled: true
+
+  - id: BA-004
+    title: 余额读改写非原子操作
+    severity: high
+    category: 账务一致性
+    applies_to: [".java"]
+    scope: method
+    pattern: '(?i)set(?:Balance|Amount|Available)\s*\(\s*\w+\.get(?:Balance|Amount|Available)\s*\(\s*\)\s*[-+]'
+    message: 先读取余额再在内存中加减后写回，存在并发覆盖风险。
+    impact: 并发扣款或退款时余额被覆盖，造成透支或账实不符。
+    suggestion: 使用数据库原子更新，例如 balance = balance - ?，或加乐观锁/行锁并校验影响行数。
+    confidence: high
+    enabled: true
+
+  - id: BA-005
+    title: 账务方法使用系统当前时间
+    severity: medium
+    category: 账务日期
+    applies_to: [".java"]
+    scope: method
+    method_name: '(?i)(account|ledger|voucher|post|settle|repay|transfer|recon|book)'
+    pattern: '(?:new\s+Date\s*\(|LocalDate(?:Time)?\.now\s*\(|System\.currentTimeMillis\s*\()'
+    message: 账务方法直接使用系统当前时间，未使用会计日期或业务日期。
+    impact: 日终、跨日切和补账场景可能记入错误账期。
+    suggestion: 使用统一的业务日期/会计日期服务，明确时区和日切规则。
+    confidence: medium
+    enabled: true
+
+  - id: BA-006
+    title: 事务内调用外部接口
+    severity: high
+    category: 事务边界
+    applies_to: [".java"]
+    scope: method
+    method_annotations_present: ["Transactional"]
+    pattern: '(?i)(?:restTemplate|httpClient|feign|dubbo|webClient|okHttp|HttpUtil|HttpClientUtil)\w*\.\w+\s*\('
+    message: 事务方法内直接调用外部接口，外部接口耗时或超时会长时间占用数据库连接和行锁。
+    impact: 连接池耗尽、锁等待、事务超时，失败时还可能留下部分已提交的外部副作用。
+    suggestion: 把外部调用移出事务，或使用事务外编排 + 补偿；明确超时、重试和幂等策略。
+    confidence: medium
+    enabled: true
+
+  - id: BA-007
+    title: 事务方法吞掉异常
+    severity: high
+    category: 事务边界
+    applies_to: [".java"]
+    scope: method
+    method_annotations_present: ["Transactional"]
+    pattern: 'catch\s*\('
+    absent_pattern: 'throw\s+'
+    message: 事务方法捕获异常后没有重新抛出，事务可能被提交。
+    impact: 业务失败但账务数据已落库，形成脏数据。
+    suggestion: 记录日志后重新抛出，或显式标记回滚；不要在事务边界内静默吞异常。
+    confidence: medium
+    enabled: true
+
+  - id: BA-008
+    title: 循环内逐笔记账
+    severity: medium
+    category: 批处理
+    applies_to: [".java"]
+    scope: method
+    pattern: 'for\s*\(|while\s*\('
+    near_pattern: '(?:insert|update|save|post|account)\w*\s*\('
+    message: 循环内逐笔执行账务写操作，事务、性能和失败补偿都需要额外确认。
+    impact: 大批量时数据库压力大，部分成功时难以保证整体一致性。
+    suggestion: 优先批量写入；无法批量时明确分片、事务边界、断点续跑和补偿机制。
+    confidence: medium
+    enabled: true

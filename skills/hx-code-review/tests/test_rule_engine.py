@@ -95,6 +95,156 @@ class RuleEngineTest(unittest.TestCase):
             findings = scan(repo, context, ROOT / "rules")
             self.assertEqual(findings, [])
 
+    def test_method_scope_does_not_cross_methods(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/ScopeDemo.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class ScopeDemo {",
+                        "  public void first() {",
+                        "    for (int i = 0; i < 3; i++) {",
+                        "      work();",
+                        "    }",
+                        "  }",
+                        "  public void second() {",
+                        "    mapper.updateStock();",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/ScopeDemo.java",
+                        "added_lines": [3],
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules")
+            self.assertNotIn("JS-018", {f["rule_id"] for f in findings})
+
+    def test_banking_money_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/MoneyService.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class MoneyService {",
+                        "  public void calc() {",
+                        "    double totalAmount = 0.0;",
+                        "    BigDecimal fee = new BigDecimal(0.1);",
+                        "    BigDecimal avg = fee.divide(new BigDecimal(\"3\"));",
+                        "    BigDecimal rounded = fee.setScale(2);",
+                        "    boolean same = fee.equals(avg);",
+                        "    if (fee == avg) {",
+                        "      log.info(\"x\");",
+                        "    }",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/MoneyService.java",
+                        "added_lines": [3, 4, 5, 6, 7, 8],
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules")
+            rule_ids = {f["rule_id"] for f in findings}
+            for expected in ("BM-001", "BM-002", "BM-003", "BM-004", "BM-005", "BM-006"):
+                self.assertIn(expected, rule_ids)
+
+    def test_banking_accounting_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/LedgerService.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class LedgerService {",
+                        "  public void post(Ledger l) {",
+                        "    ledgerMapper.insert(l);",
+                        "    balanceMapper.update(l);",
+                        "  }",
+                        "  @Transactional",
+                        "  public void settle(Ledger l) {",
+                        "    ledgerMapper.insert(l);",
+                        "    balanceMapper.update(l);",
+                        "  }",
+                        "  public void reverse(String id) {",
+                        "    ledgerMapper.insert(new Ledger());",
+                        "  }",
+                        "  @Transactional",
+                        "  public void callRemote() {",
+                        "    try {",
+                        "      restTemplate.getForObject(\"x\", String.class);",
+                        "    } catch (Exception e) {",
+                        "      log.warn(\"x\");",
+                        "    }",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/LedgerService.java",
+                        "added_lines": list(range(3, 21)),
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules")
+            rule_ids = {f["rule_id"] for f in findings}
+            for expected in ("BA-001", "BA-002", "BA-003", "BA-006", "BA-007"):
+                self.assertIn(expected, rule_ids)
+            ba001_lines = {f["line"] for f in findings if f["rule_id"] == "BA-001"}
+            self.assertTrue(ba001_lines)
+            self.assertTrue(all(line <= 4 for line in ba001_lines))
+
+    def test_class_level_transaction_suppresses_multi_write_rule(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/BatchService.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "@Transactional",
+                        "public class BatchService {",
+                        "  public void post() {",
+                        "    ledgerMapper.insert();",
+                        "    balanceMapper.update();",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/BatchService.java",
+                        "added_lines": [4, 5],
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules")
+            self.assertNotIn("BA-001", {f["rule_id"] for f in findings})
+
 
 if __name__ == "__main__":
     unittest.main()

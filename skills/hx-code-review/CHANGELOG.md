@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0
+
+- 规则引擎升级为方法级分析：解析 Java 方法范围、注解和所属类，规则默认只在新增行所在方法内匹配；
+- 新增 `scope`、`method_name`、`method_annotations_present`、`method_annotations_absent`、`min_occurrences` 规则字段；
+- 新增 `banking-money.yaml` 8 条金额精度规则；
+- 新增 `banking-accounting.yaml` 8 条账务一致性规则；
+- 新增方法隔离、金额规则、账务规则和类级事务测试。
+
 ## 1.0.3
 
 - 新增 `git blame` 历史缺陷自动判定：按问题所在行的最后一次修改提交判断“本次引入 / 历史遗留”；

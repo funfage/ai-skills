@@ -17,6 +17,15 @@ from common import (
 )
 
 TEST_MARKERS = ("/src/test/", "/test/", "\\src\\test\\", "\\test\\")
+TYPE_DECL_RE = re.compile(r"\b(class|interface|enum)\s+(\w+)")
+METHOD_DECL_RE = re.compile(
+    r"(?m)^[ \t]*(?:(?:@\w+(?:\([^)]*\))?[ \t]*)*)"
+    r"(?:(?:public|protected|private|static|final|synchronized|abstract|default|native|strictfp)\s+)*"
+    r"(?:(?:<[^>{}]+>)\s*)?"
+    r"(?P<ret>[\w.$]+(?:\s*<[^;{}]*?>)?(?:\s*\[\s*\])?)\s+"
+    r"(?P<name>[A-Za-z_$]\w*)\s*\((?P<args>[^;{}]*)\)\s*"
+    r"(?:throws\s+[^{]+)?\{"
+)
 
 
 def load_rules(rule_dir: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -45,6 +54,148 @@ def _matches_extension(path: str, extensions: Iterable[str]) -> bool:
     return not extensions or suffix in {e.lower() for e in extensions}
 
 
+def _sanitize_java(text: str) -> str:
+    """把注释和字符串替换为空格，保留换行，避免括号和关键字误判。"""
+    chars = list(text)
+    index = 0
+    size = len(text)
+    while index < size:
+        if text.startswith("//", index):
+            end = text.find("\n", index)
+            end = size if end < 0 else end
+            for pos in range(index, end):
+                chars[pos] = " "
+            index = end
+        elif text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            end = size if end < 0 else end + 2
+            for pos in range(index, end):
+                if chars[pos] != "\n":
+                    chars[pos] = " "
+            index = end
+        elif text.startswith('"""', index):
+            end = text.find('"""', index + 3)
+            end = size if end < 0 else end + 3
+            for pos in range(index, end):
+                if chars[pos] != "\n":
+                    chars[pos] = " "
+            index = end
+        elif text[index] in "\"'":
+            quote = text[index]
+            end = index + 1
+            while end < size:
+                if text[end] == "\\":
+                    end += 2
+                    continue
+                if text[end] == quote:
+                    end += 1
+                    break
+                end += 1
+            for pos in range(index, end):
+                if chars[pos] != "\n":
+                    chars[pos] = " "
+            index = end
+        else:
+            index += 1
+    return "".join(chars)
+
+
+def _line_of(text: str, position: int) -> int:
+    return text.count("\n", 0, position) + 1
+
+
+def _brace_end(text: str, open_pos: int) -> int:
+    depth = 0
+    for index in range(open_pos, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+    return -1
+
+
+def _annotations_before(lines: list[str], decl_line: int) -> list[str]:
+    annotations: list[str] = []
+    index = decl_line - 2
+    while index >= 0:
+        stripped = lines[index].strip()
+        if stripped.startswith("@"):
+            annotations.append(stripped)
+            index -= 1
+        else:
+            break
+    return list(reversed(annotations))
+
+
+def parse_java_methods(lines: list[str]) -> list[dict[str, Any]]:
+    """提取 Java 方法范围、注解和所属类，用于方法级规则判断。"""
+    text = "\n".join(lines)
+    sanitized = _sanitize_java(text)
+    methods: list[dict[str, Any]] = []
+    for type_match in TYPE_DECL_RE.finditer(sanitized):
+        class_name = type_match.group(2)
+        class_brace = sanitized.find("{", type_match.end())
+        if class_brace < 0:
+            continue
+        class_end = _brace_end(sanitized, class_brace)
+        if class_end < 0:
+            continue
+        class_line = _line_of(text, type_match.start())
+        class_annotations = _annotations_before(lines, class_line)
+        for method_match in METHOD_DECL_RE.finditer(sanitized, class_brace, class_end):
+            method_brace = method_match.end() - 1
+            method_end = _brace_end(sanitized, method_brace)
+            if method_end < 0 or method_end > class_end:
+                continue
+            method_line = _line_of(text, method_match.start())
+            annotations = _annotations_before(lines, method_line)
+            methods.append(
+                {
+                    "class": class_name,
+                    "name": method_match.group("name"),
+                    "decl_line": method_line,
+                    "start_line": max(1, method_line - len(annotations)),
+                    "end_line": _line_of(text, method_end),
+                    "annotations": annotations,
+                    "class_annotations": class_annotations,
+                }
+            )
+    # 同一方法可能被外层类和内层类各解析一次，按范围去重并保留最内层
+    unique: dict[tuple[int, int, str], dict[str, Any]] = {}
+    for method in methods:
+        key = (method["start_line"], method["end_line"], method["name"])
+        current = unique.get(key)
+        if current is None or len(method["class_annotations"]) >= len(current["class_annotations"]):
+            unique[key] = method
+    return sorted(unique.values(), key=lambda item: (item["start_line"], item["end_line"]))
+
+
+def _enclosing_method(methods: list[dict[str, Any]], line_no: int) -> dict[str, Any] | None:
+    candidates = [
+        method for method in methods
+        if method["start_line"] <= line_no <= method["end_line"]
+    ]
+    if not candidates:
+        return None
+    return min(candidates, key=lambda item: (item["end_line"] - item["start_line"], -item["start_line"]))
+
+
+def _method_allowed(rule: dict[str, Any], method: dict[str, Any]) -> bool:
+    name_pattern = rule.get("method_name")
+    if name_pattern and not re.search(str(name_pattern), method["name"]):
+        return False
+    annotations = " ".join(method["annotations"] + method["class_annotations"])
+    present = rule.get("method_annotations_present") or []
+    absent = rule.get("method_annotations_absent") or []
+    if present and not all(re.search(str(item), annotations) for item in present):
+        return False
+    if absent and any(re.search(str(item), annotations) for item in absent):
+        return False
+    return True
+
+
 def scan(repo: Path, context: dict[str, Any], rule_dir: Path) -> list[dict[str, Any]]:
     automated, _ = load_rules(rule_dir)
     findings: list[dict[str, Any]] = []
@@ -66,6 +217,9 @@ def scan(repo: Path, context: dict[str, Any], rule_dir: Path) -> list[dict[str, 
         except OSError:
             continue
 
+        is_java = path.lower().endswith(".java")
+        methods = parse_java_methods(lines) if is_java else []
+
         for rule in automated:
             if not rule.get("enabled", True):
                 continue
@@ -85,16 +239,40 @@ def scan(repo: Path, context: dict[str, Any], rule_dir: Path) -> list[dict[str, 
             absent_pattern = rule.get("absent_pattern")
             near_regex = re.compile(near_pattern) if near_pattern else None
             absent_regex = re.compile(absent_pattern) if absent_pattern else None
+            scope = str(rule.get("scope") or "auto").lower()
+            min_occurrences = int(rule.get("min_occurrences", 0) or 0)
             hit_lines: list[int] = []
+
             for line_no in sorted(added):
-                start = max(1, line_no - context_lines)
-                end = min(len(lines), line_no + context_lines)
+                method = _enclosing_method(methods, line_no) if is_java and scope != "line" else None
+                if scope == "method" and not method:
+                    continue
+                if method and not _method_allowed(rule, method):
+                    continue
+                if min_occurrences:
+                    if not method:
+                        continue
+                    body = lines[method["decl_line"] - 1:method["end_line"]]
+                    if sum(1 for item in body if regex.search(item)) < min_occurrences:
+                        continue
+
+                if method:
+                    window_start = method["start_line"]
+                    window_end = method["end_line"]
+                else:
+                    window_start = 1
+                    window_end = len(lines)
+                start = max(window_start, line_no - context_lines)
+                end = min(window_end, line_no + context_lines)
                 for candidate in range(start, end + 1):
                     text = lines[candidate - 1]
                     if not regex.search(text):
                         continue
-                    near_start = max(1, candidate - near_lines)
-                    near_end = min(len(lines), candidate + near_lines)
+                    if method:
+                        near_start, near_end = method["start_line"], method["end_line"]
+                    else:
+                        near_start = max(1, candidate - near_lines)
+                        near_end = min(len(lines), candidate + near_lines)
                     window = lines[near_start - 1:near_end]
                     if near_regex and not any(near_regex.search(item) for item in window):
                         continue

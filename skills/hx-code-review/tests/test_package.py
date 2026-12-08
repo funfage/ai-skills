@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sys
 import tempfile
 import unittest
@@ -9,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from common import SKILL_VERSION  # noqa: E402
 from package_skill import package  # noqa: E402
 
 
@@ -19,7 +21,10 @@ class PackageTest(unittest.TestCase):
             self.assertTrue(zip_path.exists())
             self.assertTrue(checksum_path.exists())
             checksum_text = checksum_path.read_text(encoding="utf-8")
-            self.assertRegex(checksum_text, r"^[0-9a-f]{64}\s+hx-code-review-1\.0\.3\.zip$")
+            self.assertRegex(
+                checksum_text,
+                rf"^[0-9a-f]{{64}}\s+hx-code-review-{re.escape(SKILL_VERSION)}\.zip$",
+            )
 
             with zipfile.ZipFile(zip_path) as archive:
                 names = set(archive.namelist())

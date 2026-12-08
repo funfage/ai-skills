@@ -1,0 +1,106 @@
+version: 1
+rules:
+  - id: BM-001
+    title: 金额使用 double/float
+    severity: high
+    category: 金额精度
+    applies_to: [".java"]
+    scope: method
+    pattern: '(?i)\b(?:double|float)\s+\w*(?:amount|amt|money|price|balance|fee|interest|rate)\w*\b'
+    message: 金额、费率、利息等字段使用二进制浮点类型，无法精确表示十进制小数。
+    impact: 累加、分摊、计息时产生精度误差，可能导致账务不平或对账差异。
+    suggestion: 金额统一使用 BigDecimal，数据库使用 DECIMAL；费率明确精度和舍入规则。
+    confidence: high
+    enabled: true
+
+  - id: BM-002
+    title: 金额使用 == / != 比较
+    severity: high
+    category: 金额精度
+    applies_to: [".java"]
+    scope: method
+    pattern: '(?i)\b\w*(?:amount|amt|money|balance|fee)\w*\s*(?:==|!=)\s*(?!null\b)|(?:==|!=)\s*(?!null\b)\w*(?:amount|amt|money|balance|fee)\w*'
+    message: BigDecimal 的 == 比较的是对象引用，不是金额数值。
+    impact: 金额相等判断失效，可能重复记账、漏记账或跳过校验。
+    suggestion: 使用 compareTo 判断数值相等，或用 Objects.equals 处理可空对象。
+    confidence: high
+    enabled: true
+
+  - id: BM-003
+    title: 金额使用 equals 比较
+    severity: medium
+    category: 金额精度
+    applies_to: [".java"]
+    scope: method
+    pattern: '(?i)\b\w*(?:amount|amt|money|balance|fee)\w*\.equals\s*\('
+    message: BigDecimal.equals 同时比较数值和 scale，1.0 与 1.00 会被判为不相等。
+    impact: 金额校验、对账匹配出现误判。
+    suggestion: 使用 compareTo == 0 比较数值；确需比较精度时再使用 equals。
+    confidence: medium
+    enabled: true
+
+  - id: BM-004
+    title: BigDecimal 除法未指定舍入模式
+    severity: high
+    category: 金额精度
+    applies_to: [".java"]
+    scope: method
+    pattern: '\.divide\s*\('
+    absent_pattern: 'RoundingMode|MathContext'
+    message: BigDecimal.divide 在无法整除时会抛 ArithmeticException，未指定舍入模式会导致交易失败。
+    impact: 分摊、汇率换算、利息计算在特定金额下异常中断。
+    suggestion: 显式传入 scale 和 RoundingMode，或使用 MathContext。
+    confidence: high
+    enabled: true
+
+  - id: BM-005
+    title: setScale 未指定舍入模式
+    severity: medium
+    category: 金额精度
+    applies_to: [".java"]
+    scope: method
+    pattern: '\.setScale\s*\(\s*\d+\s*\)'
+    message: setScale 只指定精度时默认使用不可预期的舍入行为，且可能抛异常。
+    impact: 不同 JDK 或数据下金额尾差处理不一致。
+    suggestion: 显式指定 RoundingMode，例如 HALF_UP 或项目统一规则。
+    confidence: high
+    enabled: true
+
+  - id: BM-006
+    title: 使用浮点字面量构造 BigDecimal
+    severity: high
+    category: 金额精度
+    applies_to: [".java"]
+    scope: method
+    pattern: 'new\s+BigDecimal\s*\(\s*\d+\.\d+[dDfF]?\s*\)'
+    message: new BigDecimal(0.1) 会把二进制浮点误差带入金额。
+    impact: 初始金额即不精确，后续所有计算都被污染。
+    suggestion: 使用字符串构造，例如 new BigDecimal("0.1")，或 BigDecimal.valueOf。
+    confidence: high
+    enabled: true
+
+  - id: BM-007
+    title: 金额换算使用魔法数 100/10000
+    severity: medium
+    category: 金额精度
+    applies_to: [".java"]
+    scope: method
+    pattern: '(?i)\b\w*(?:amount|amt|money|balance|fee)\w*\s*[*/]\s*(?:100|10000)\b|(?:100|10000)\s*[*/]\s*\w*(?:amount|amt|money|balance|fee)\w*'
+    message: 分元换算直接使用 100/10000，缺少币种、精度和舍入说明。
+    impact: 多币种或特殊精度场景下换算错误，且难以定位。
+    suggestion: 抽取统一的金额换算工具，明确币种小数位和舍入模式。
+    confidence: medium
+    enabled: true
+
+  - id: BM-008
+    title: 金额强制转换为整型
+    severity: medium
+    category: 金额精度
+    applies_to: [".java"]
+    scope: method
+    pattern: '\(\s*(?:int|long)\s*\)\s*\w*(?:amount|amt|money|balance|fee)\w*'
+    message: 金额强转 int/long 会直接截断小数部分。
+    impact: 金额尾差丢失，分账或对账出现差异。
+    suggestion: 使用 BigDecimal 的 intValueExact/longValueExact，或先明确舍入再转换。
+    confidence: medium
+    enabled: true
