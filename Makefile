@@ -1,6 +1,6 @@
 PYTHON ?= .venv/bin/python
 SKILL ?= hx-code-review
-VERSION ?= 1.0.0
+VERSION ?= 1.0.1
 
 .PHONY: test package release tag clean
 

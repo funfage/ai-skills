@@ -11,9 +11,9 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
-from common import load_yaml
+from common import read_skill_meta
 
-INCLUDE = ["SKILL.md", "skill.yaml", "requirements.txt", "schema", "rules", "prompts", "scripts", "templates"]
+INCLUDE = ["SKILL.md", "requirements.txt", "schema", "rules", "prompts", "scripts", "templates"]
 EXCLUDE_DIRS = {"__pycache__", ".pytest_cache", ".git"}
 EXCLUDE_SUFFIXES = {".pyc", ".pyo"}
 
@@ -37,7 +37,7 @@ def package(skill_dir: Path, out_dir: Path, version: str | None = None) -> tuple
     out_dir = out_dir.expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    meta = load_yaml(skill_dir / "skill.yaml")
+    meta = read_skill_meta(skill_dir)
     name = str(meta.get("name") or skill_dir.name)
     version = version or str(meta.get("version") or "0.0.0")
 

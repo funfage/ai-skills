@@ -1,8 +1,29 @@
+---
+name: hx-code-review
+description: 基于 git diff 的 Java/Spring/MyBatis 代码评审，输出 Markdown、Excel、HTML。
+version: 1.0.1
+schema_version: "1.0"
+template_version: 1.0.0
+runtime: python3
+dependencies:
+  - openpyxl>=3.1
+  - jinja2>=3.1
+  - PyYAML>=6.0
+---
+
 # hx-code-review
 
 ## 一句话说明
 
 对当前开发分支相对基线分支的变更做代码评审，输出 Markdown、Excel、HTML 三种报告。
+
+## 平台执行方式
+
+平台以本 `SKILL.md` 为准，不需要额外的 `skill.yaml`。
+
+- **支持 Python**：按下方命令执行脚本，使用完整模式；
+- **不支持 Python**：按“失败与降级”切换为提示词模式，模型直接基于 `diff.patch` / 变更文件输出 Markdown/CSV；
+- **只有表格工具**：Excel 交给平台表格能力，Markdown/HTML 由模型或平台生成。
 
 ## 何时使用
 
@@ -169,6 +190,6 @@ python3 scripts/review.py \
 
 ## 版本
 
-- skill：1.0.0
+- skill：1.0.1
 - schema：1.0
 - 模板：1.0.0

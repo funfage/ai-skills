@@ -11,7 +11,7 @@ from typing import Any, Iterable
 
 import yaml
 
-SKILL_VERSION = "1.0.0"
+SKILL_VERSION = "1.0.1"
 TEMPLATE_VERSION = "1.0.0"
 SCHEMA_VERSION = "1.0"
 
@@ -421,7 +421,16 @@ def default_uncovered() -> list[dict[str, str]]:
 
 
 def read_skill_meta(skill_dir: Path) -> dict[str, Any]:
-    meta_path = skill_dir / "skill.yaml"
-    if meta_path.exists():
-        return load_yaml(meta_path)
-    return {"name": "hx-code-review", "version": SKILL_VERSION}
+    """平台只要求 SKILL.md，元数据从 Markdown 的 YAML front matter 读取。"""
+    skill_md = skill_dir / "SKILL.md"
+    text = read_text(skill_md)
+    if text.startswith("---"):
+        end = text.find("\n---", 4)
+        if end != -1:
+            try:
+                data = yaml.safe_load(text[4:end]) or {}
+                if isinstance(data, dict):
+                    return data
+            except yaml.YAMLError:
+                pass
+    return {"name": skill_dir.name or "hx-code-review", "version": SKILL_VERSION}

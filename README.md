@@ -54,7 +54,7 @@ review-output/
 每个 skill 独立版本、独立 tag：
 
 ```bash
-make release SKILL=hx-code-review VERSION=1.0.0
+make release SKILL=hx-code-review VERSION=1.0.1
 ```
 
 发布流程见 `shared/docs/release.md`。

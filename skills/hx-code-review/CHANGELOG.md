@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1
+
+- 适配平台只识别 SKILL.md 的要求；
+- 版本、依赖、运行时等元数据迁移到 SKILL.md front matter；
+- 打包不再包含 skill.yaml。
+
 ## 1.0.0
 
 - 首版：基于分支 diff 的 Java/Spring/MyBatis 代码评审；
