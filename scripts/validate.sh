@@ -8,16 +8,24 @@ if [ ! -x "$PYTHON" ]; then
   PYTHON="python3.12"
 fi
 
+SKILLS=(hx-code-review hx-impact-analysis)
+
 echo "[1/3] 编译检查"
-"$PYTHON" -m compileall -q skills/hx-code-review/scripts
+for skill in "${SKILLS[@]}"; do
+  "$PYTHON" -m compileall -q "skills/$skill/scripts"
+done
 
 echo "[2/3] 单元测试"
-"$PYTHON" -m unittest discover -s skills/hx-code-review/tests -p 'test_*.py' -v
+for skill in "${SKILLS[@]}"; do
+  "$PYTHON" -m unittest discover -s "skills/$skill/tests" -p 'test_*.py' -v
+done
 
 echo "[3/3] 打包检查"
-"$PYTHON" skills/hx-code-review/scripts/package_skill.py \
-  --skill-dir skills/hx-code-review \
-  --out-dir dist \
-  --quiet
+for skill in "${SKILLS[@]}"; do
+  "$PYTHON" "skills/$skill/scripts/package_skill.py" \
+    --skill-dir "skills/$skill" \
+    --out-dir dist \
+    --quiet
+done
 
 echo "校验完成"

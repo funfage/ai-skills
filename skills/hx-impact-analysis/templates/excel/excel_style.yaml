@@ -1,0 +1,28 @@
+header:
+  fill: "1F4E79"
+  font_color: "FFFFFF"
+  bold: true
+  height: 26
+body:
+  font: "Microsoft YaHei"
+  font_size: 10
+  code_font: "Consolas"
+  code_size: 9
+border:
+  color: "D9D9D9"
+  style: thin
+columns:
+  id: { width: 8 }
+  type: { width: 14 }
+  object: { width: 28, wrap: true }
+  direction: { width: 8 }
+  priority: { width: 8 }
+  confidence: { width: 8 }
+  location: { width: 42, wrap: true }
+  impact: { width: 48, wrap: true }
+  evidence: { width: 42, wrap: true }
+  needs_confirm: { width: 9 }
+severity_colors:
+  P0: "F8CBAD"
+  P1: "FFE699"
+  P2: "E7E6E6"

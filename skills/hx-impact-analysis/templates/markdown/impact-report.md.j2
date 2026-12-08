@@ -1,0 +1,63 @@
+# {{ report.meta.project_name or "代码变更" }} 影响范围分析报告
+
+## 一、影响结论
+
+- 风险等级：**{{ report.summary.risk }}**
+- 影响点：{{ report.summary.impacts }} 个（P0 {{ report.summary.p0 }}、P1 {{ report.summary.p1 }}、P2 {{ report.summary.p2 }}）
+- 已确认：{{ report.summary.confirmed }}；疑似/待确认：{{ report.summary.suspected }}
+- 变更符号：{{ report.summary.changes }} 个
+
+## 二、变更范围
+
+| 项目 | 内容 |
+|---|---|
+| base | {{ report.meta.base_ref }}（{{ report.meta.base_sha[:8] }}） |
+| head | {{ report.meta.head_ref }}（{{ report.meta.head_sha[:8] }}） |
+| merge-base | {{ report.meta.merge_base[:8] }} |
+| 提交数 | {{ report.meta.commit_count }} |
+| 变更文件 | {{ report.meta.changed_files }} |
+| 生成时间 | {{ report.meta.generated_at }} |
+
+### 提交列表
+
+{% for commit in report.meta.commits %}
+- {{ commit }}
+{% else %}
+- 无
+{% endfor %}
+
+## 三、变更符号
+
+| 类型 | 名称 | 位置 | 说明 |
+|---|---|---|---|
+{% for change in report.changes %}
+| {{ change.type }} | {{ change.name }} | `{{ change.file }}:{{ change.line }}` | {{ change.detail }} |
+{% endfor %}
+
+## 四、影响清单
+
+| ID | 类型 | 对象 | 方向 | 优先级 | 置信度 | 位置 | 影响说明 |
+|---|---|---|---|---|---|---|---|
+{% for item in report.impacts %}
+| {{ item.id }} | {{ item.type }} | {{ item.object }} | {{ item.direction }} | {{ item.priority }} | {{ item.confidence }} | `{{ item.file }}:{{ item.line }}` | {{ item.impact }} |
+{% endfor %}
+
+## 五、回归范围
+
+| 优先级 | 范围 | 原因 | 建议用例 |
+|---|---|---|---|
+{% for item in report.regression %}
+| {{ item.priority }} | {{ item.scope }} | {{ item.reason }} | {{ item.cases | join("；") }} |
+{% endfor %}
+
+## 六、未覆盖与待确认
+
+{% for item in report.uncovered %}
+- **{{ item.item }}**：{{ item.reason }}
+{% endfor %}
+
+## 七、附录
+
+- 生成工具：hx-impact-analysis {{ report.meta.skill_version }}
+- 模板版本：{{ report.meta.template_version }}
+- 说明：本报告基于静态检索，动态调用、跨仓调用和运行时配置需人工确认。

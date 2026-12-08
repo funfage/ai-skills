@@ -7,6 +7,7 @@
 ```text
 skills/
   hx-code-review/          代码评审 skill
+  hx-impact-analysis/      影响范围分析 skill
 shared/                 公共脚本、模板和文档
 scripts/                仓库级校验与打包入口
 .github/workflows/      CI
@@ -18,19 +19,28 @@ scripts/                仓库级校验与打包入口
 cd ~/Workspace/projects/ai-skills
 python3.12 -m venv .venv
 .venv/bin/pip install -r skills/hx-code-review/requirements.txt
+.venv/bin/pip install -r skills/hx-impact-analysis/requirements.txt
 
 # 校验并跑测试
 make test
 
-# 打包 hx-code-review
+# 打包
 make package SKILL=hx-code-review
+make package SKILL=hx-impact-analysis
 
-# 在目标仓库上运行
+# 代码评审
 .venv/bin/python skills/hx-code-review/scripts/review.py \
   --repo /path/to/java-project \
   --base origin/master \
   --head HEAD \
   --out review-output
+
+# 影响范围分析
+.venv/bin/python skills/hx-impact-analysis/scripts/analyze.py \
+  --repo /path/to/java-project \
+  --base origin/master \
+  --head HEAD \
+  --out impact-output
 ```
 
 ## 输出
@@ -45,9 +55,17 @@ review-output/
   findings.json
   change-context.json
   diff.patch
+
+impact-output/
+  impact-report.md
+  impact-report.html
+  impact-findings.xlsx
+  impact.json
+  change-context.json
+  diff.patch
 ```
 
-三种报告格式共用 `findings.json`，避免数字和结论不一致。
+三种报告格式共用结构化 JSON，避免数字和结论不一致。影响范围分析的真实变更校准记录见 `skills/hx-impact-analysis/docs/calibration-mall.md`。
 
 ## Skill 发布
 
@@ -55,6 +73,7 @@ review-output/
 
 ```bash
 make release SKILL=hx-code-review VERSION=1.0.1
+make release SKILL=hx-impact-analysis VERSION=0.1.0
 ```
 
 发布流程见 `shared/docs/release.md`。

@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "hx-impact-analysis report",
+  "type": "object",
+  "required": ["schema_version", "meta", "summary", "changes", "impacts", "regression", "uncovered"],
+  "properties": {
+    "schema_version": {"type": "string"},
+    "meta": {
+      "type": "object",
+      "required": ["base_ref", "head_ref", "base_sha", "head_sha", "merge_base"],
+      "properties": {
+        "base_ref": {"type": "string"},
+        "head_ref": {"type": "string"},
+        "base_sha": {"type": "string"},
+        "head_sha": {"type": "string"},
+        "merge_base": {"type": "string"},
+        "commit_count": {"type": "integer"},
+        "commits": {"type": "array", "items": {"type": "string"}},
+        "changed_files": {"type": "integer"},
+        "generated_at": {"type": "string"},
+        "project_name": {"type": "string"}
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["risk", "impacts", "p0", "p1", "p2", "confirmed", "suspected"],
+      "properties": {
+        "risk": {"enum": ["高", "中", "低"]},
+        "impacts": {"type": "integer"},
+        "p0": {"type": "integer"},
+        "p1": {"type": "integer"},
+        "p2": {"type": "integer"},
+        "confirmed": {"type": "integer"},
+        "suspected": {"type": "integer"},
+        "changes": {"type": "integer"}
+      }
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["type", "name", "file", "line"],
+        "properties": {
+          "type": {"type": "string"},
+          "name": {"type": "string"},
+          "file": {"type": "string"},
+          "line": {"type": "integer"},
+          "module": {"type": "string"},
+          "detail": {"type": "string"}
+        }
+      }
+    },
+    "impacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "type", "object", "priority", "confidence", "file", "line"],
+        "properties": {
+          "id": {"type": "string"},
+          "type": {"type": "string"},
+          "object": {"type": "string"},
+          "direction": {"type": "string"},
+          "impact": {"type": "string"},
+          "evidence": {"type": "string"},
+          "file": {"type": "string"},
+          "line": {"type": "integer"},
+          "confidence": {"enum": ["high", "medium", "low"]},
+          "priority": {"enum": ["P0", "P1", "P2"]},
+          "needs_confirm": {"type": "boolean"},
+          "source_change": {"type": "string"}
+        }
+      }
+    },
+    "regression": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["priority", "scope", "reason"],
+        "properties": {
+          "priority": {"enum": ["P0", "P1", "P2"]},
+          "scope": {"type": "string"},
+          "reason": {"type": "string"},
+          "cases": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "uncovered": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["item", "reason"],
+        "properties": {
+          "item": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      }
+    }
+  }
+}
