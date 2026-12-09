@@ -188,6 +188,29 @@ table {
   font-size: 13px;
 }
 
+.table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.findings-table {
+  table-layout: fixed;
+  min-width: 960px;
+}
+
+.findings-table .col-id { width: 52px; }
+.findings-table .col-sev { width: 62px; }
+.findings-table .col-cat { width: 88px; }
+.findings-table .col-intro { width: 56px; }
+.findings-table .col-loc { width: 170px; }
+.findings-table .col-evidence { width: 88px; }
+
+.findings-table th,
+.findings-table td {
+  overflow-wrap: anywhere;
+}
+
 th, td {
   border: 1px solid var(--border);
   padding: 9px 10px;
@@ -222,7 +245,8 @@ tbody tr:hover { background: var(--accent-soft); }
   font-family: Consolas, "SFMono-Regular", Menlo, monospace;
   font-size: 12px;
   color: #334155;
-  white-space: nowrap;
+  white-space: normal;
+  word-break: break-all;
 }
 
 pre {
@@ -242,6 +266,49 @@ pre {
 details summary {
   cursor: pointer;
   color: var(--accent-2);
+  font-size: 12px;
+}
+
+.evidence-cell {
+  text-align: center;
+  vertical-align: middle;
+}
+
+.evidence-btn {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  background: #fff;
+  color: var(--accent-2);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.evidence-btn:hover {
+  border-color: var(--accent-2);
+  background: var(--accent-soft);
+}
+
+.evidence-row > td {
+  padding: 12px 14px;
+  background: #f8fafc;
+}
+
+.evidence-row:hover > td {
+  background: #f8fafc;
+}
+
+.evidence-row pre {
+  margin: 0 0 8px;
+  max-height: 360px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.evidence-row p {
+  margin: 4px 0 0;
   font-size: 12px;
 }
 
@@ -275,7 +342,6 @@ footer {
   .hero { flex-direction: column; align-items: flex-start; }
   .conclusion { text-align: left; }
   .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  table { display: block; overflow-x: auto; white-space: nowrap; }
   pre { white-space: pre-wrap; }
 }
 
@@ -289,8 +355,8 @@ footer {
   .toolbar, .toc { display: none; }
   thead { display: table-header-group; }
   tr { break-inside: avoid; }
-  details { display: block; }
-  details > summary { display: none; }
-  details > * { display: block; }
+  .evidence-row[hidden] { display: table-row !important; }
+  .evidence-btn { display: none; }
+  .evidence-row pre { max-height: none; }
   a { color: inherit; text-decoration: none; }
 }

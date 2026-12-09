@@ -97,7 +97,12 @@ def collect(
     out_dir.mkdir(parents=True, exist_ok=True)
     excludes = excludes or DEFAULT_EXCLUDES
 
-    common = merge_base(repo, base_ref, head_ref)
+    warnings: list[str] = []
+    try:
+        common = merge_base(repo, base_ref, head_ref)
+    except SkillError as exc:
+        common = base_ref
+        warnings.append(f"merge-base 失败，降级为 {base_ref}..{head_ref} 比较：{exc}")
     pathspec = _diff_pathspec(excludes)
 
     name_status = run_git(
@@ -164,6 +169,78 @@ def collect(
         "files": files,
         "commits": commits,
         "diff_stat": diff_stat,
+        "excluded": excludes,
+        "warnings": warnings,
+    }
+    write_json(out_dir / "change-context.json", context)
+    return context
+
+
+def collect_full(
+    repo: Path,
+    head_ref: str,
+    head_commit: str,
+    out_dir: Path,
+    excludes: list[str] | None = None,
+    extensions: list[str] | None = None,
+    since_ref: str | None = None,
+) -> dict:
+    """收集当前分支全库文件清单，供全库扫描使用。"""
+    repo = repo.expanduser().resolve()
+    out_dir = out_dir.expanduser().resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    excludes = excludes or DEFAULT_EXCLUDES
+    suffixes = {item.lower() for item in (extensions or [".java"])}
+
+    listed = run_git(repo, ["ls-files", "-z"], check=False)
+    paths = [item for item in listed.split("\0") if item]
+    files: list[dict] = []
+    for path in sorted(paths):
+        if is_excluded(path, excludes):
+            continue
+        if Path(path).suffix.lower() not in suffixes:
+            continue
+        target = repo / path
+        try:
+            if not target.exists() or target.stat().st_size > 2 * 1024 * 1024:
+                continue
+        except OSError:
+            continue
+        files.append(
+            {
+                "path": path,
+                "status": "M",
+                "language": language_for(path),
+                "module": module_for(path),
+                "added_lines": [],
+                "deleted_lines": [],
+                "full_scan": True,
+            }
+        )
+
+    changed_paths = None
+    if since_ref:
+        listed_changes = run_git(
+            repo, ["diff", "--name-only", f"{since_ref}..{head_ref}"], check=False
+        )
+        changed_paths = [item for item in listed_changes.splitlines() if item.strip()]
+
+    (out_dir / "diff.patch").write_text("", encoding="utf-8")
+    context = {
+        "repo": str(repo),
+        "base_ref": "",
+        "head_ref": head_ref,
+        "head_commit": head_commit,
+        "merge_base": head_commit,
+        "generated_at": now_iso(),
+        "scan_scope": "full",
+        "incremental": bool(since_ref),
+        "since_ref": since_ref or "",
+        "changed_paths": changed_paths,
+        "changed_files": len(files),
+        "files": files,
+        "commits": [],
+        "diff_stat": f"全库扫描：{len(files)} 个文件",
         "excluded": excludes,
     }
     write_json(out_dir / "change-context.json", context)

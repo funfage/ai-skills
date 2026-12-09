@@ -2,16 +2,17 @@
 
 > **结论：{{ summary.conclusion }}**
 >
-> 范围：`{{ meta.base_ref }}` ... `{{ meta.head_ref }}`　|　提交 {{ meta.commits }} 个　|　变更 {{ meta.changed_files }} 个文件
+> 范围：`{{ meta.base_ref }}` ... `{{ meta.head_ref }}`　|　提交 {{ meta.commits }} 个　|　{{ "扫描" if meta.review_mode == "full" else "变更" }} {{ meta.changed_files }} 个文件
 >
 > 问题：{{ summary.total }} 条（高 {{ summary.high }} / 中 {{ summary.medium }} / 低 {{ summary.low }}）　|　生成时间：{{ meta.generated_at }}
 
 ## 1. 评审结论
 
+{% set scope_prefix = "全库扫描发现" if meta.review_mode == "full" else "本次变更存在" -%}
 {% if summary.high > 0 -%}
-本次变更存在 **{{ summary.high }} 个高危问题**，建议先处理高危项再提测或合并。
+{{ scope_prefix }} **{{ summary.high }} 个高危问题**，建议先处理高危项再提测或合并。
 {% elif summary.medium > 0 -%}
-本次变更存在 **{{ summary.medium }} 个中危问题**，建议修复后再合并。
+{{ scope_prefix }} **{{ summary.medium }} 个中危问题**，建议修复后再合并。
 {% elif summary.low > 0 -%}
 未发现高危/中危问题，有 {{ summary.low }} 个低危优化项，可按排期处理。
 {% else -%}
@@ -32,7 +33,13 @@
 | head | `{{ meta.head_ref }}` |
 | merge-base | `{{ meta.merge_base }}` |
 | 提交数 | {{ meta.commits }} |
-| 变更文件 | {{ meta.changed_files }} |
+| {{ "扫描文件" if meta.review_mode == "full" else "变更文件" }} | {{ meta.changed_files }} |
+{% if stats -%}
+| Java 文件 / 类 | {{ stats.java_files }} / {{ stats.classes }} |
+| SQL 文件 / 语句 | {{ stats.sql_files }} / {{ stats.sql_statements }} |
+| 配置文件 | {{ stats.config_files }} |
+| 代码行数 | {{ stats.lines }} |
+{% endif -%}
 | 评审模式 | {{ meta.review_mode }} |
 | skill 版本 | {{ meta.skill_version }} |
 | 模板版本 | {{ meta.template_version }} |

@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 from pathlib import Path
 from typing import Any, Iterable
 
+from cache import CACHE_VERSION
 from common import (
+    CLASS_DECL_RE,
+    JAVA_SQL_ANN_RE,
     SEVERITY_LABEL,
+    SQL_TAG_RE,
     load_json,
     load_yaml,
     module_for,
@@ -25,7 +30,7 @@ TYPE_DECL_RE = re.compile(
 METHOD_DECL_RE = re.compile(
     r"(?m)^[ \t]*(?P<mods>(?:(?:public|protected|private|static|final|synchronized|abstract|default|native|strictfp)\s+)*)"
     r"(?P<ret>(?!if\b|for\b|while\b|switch\b|catch\b|new\b|return\b|throw\b|else\b|try\b)"
-    r"[\w.$]+(?:\s*<[^<>{}]*>)?(?:\s*\[\s*\])?)\s+"
+    r"[\w.$]+(?:\s*<[^;{}]*>)?(?:\s*\[\s*\])?)\s+"
     r"(?P<name>[A-Za-z_$]\w*)\s*\((?P<args>[^;{}]*)\)\s*"
     r"(?:throws\s+[^{]+)?\{"
 )
@@ -40,6 +45,44 @@ JAVA_KEYWORDS = {
 }
 
 
+REGEX_FIELDS = {
+    "pattern": re.MULTILINE,
+    "near_pattern": 0,
+    "absent_pattern": 0,
+    "exclude_pattern": 0,
+    "method_name": 0,
+    "return_type_pattern": 0,
+    "param_type_pattern": 0,
+    "variable_type_pattern": 0,
+    "class_extends_pattern": 0,
+    "class_implements_pattern": 0,
+    "path_pattern": 0,
+    "exclude_path_pattern": 0,
+}
+REGEX_LIST_FIELDS = ("method_annotations_present", "method_annotations_absent")
+
+
+def _compile_rule(rule: dict[str, Any]) -> None:
+    """预编译规则中的正则，避免每个文件重复编译。"""
+    for field, flags in REGEX_FIELDS.items():
+        value = rule.get(field)
+        if not value:
+            continue
+        field_flags = flags | (re.DOTALL if field == "pattern" and rule.get("dotall") else 0)
+        try:
+            rule[f"_{field}_re"] = re.compile(str(value), field_flags)
+        except re.error:
+            rule["_invalid_regex"] = field
+    for field in REGEX_LIST_FIELDS:
+        compiled = []
+        for value in rule.get(field) or []:
+            try:
+                compiled.append(re.compile(str(value)))
+            except re.error:
+                rule["_invalid_regex"] = field
+        rule[f"_{field}_re"] = compiled
+
+
 def load_rules(rule_dir: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     automated: list[dict[str, Any]] = []
     manual: list[dict[str, Any]] = []
@@ -49,11 +92,23 @@ def load_rules(rule_dir: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any
             if not isinstance(rule, dict):
                 continue
             rule["_file"] = path.name
+            _compile_rule(rule)
             if rule.get("manual"):
                 manual.append(rule)
             else:
                 automated.append(rule)
     return automated, manual
+
+
+def rules_fingerprint(rule_dir: Path) -> str:
+    """规则文件内容指纹，用于缓存失效。"""
+    import hashlib
+
+    digest = hashlib.sha256()
+    for path in sorted(rule_dir.glob("*.yaml")):
+        digest.update(path.name.encode("utf-8"))
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
 
 
 def _is_test_path(path: str) -> bool:
@@ -276,6 +331,22 @@ def parse_java_methods(lines: list[str]) -> list[dict[str, Any]]:
     return sorted(unique.values(), key=lambda item: (item["start_line"], item["end_line"]))
 
 
+def _block_end(lines: list[str], start_line: int) -> int:
+    """从 start_line 开始按大括号配对，返回代码块结束行（用于循环体范围）。"""
+    depth = 0
+    seen = False
+    for index in range(start_line, len(lines) + 1):
+        for char in _sanitize_java(lines[index - 1]):
+            if char == "{":
+                depth += 1
+                seen = True
+            elif char == "}" and seen:
+                depth -= 1
+                if depth == 0:
+                    return index
+    return len(lines)
+
+
 def _enclosing_method(methods: list[dict[str, Any]], line_no: int) -> dict[str, Any] | None:
     candidates = [
         method for method in methods
@@ -286,55 +357,111 @@ def _enclosing_method(methods: list[dict[str, Any]], line_no: int) -> dict[str, 
     return min(candidates, key=lambda item: (item["end_line"] - item["start_line"], -item["start_line"]))
 
 
+def _rule_search(rule: dict[str, Any], field: str, text: str) -> bool:
+    regex = rule.get(f"_{field}_re")
+    if regex is not None:
+        return bool(regex.search(text))
+    value = rule.get(field)
+    return bool(value and re.search(str(value), text))
+
+
 def _method_allowed(rule: dict[str, Any], method: dict[str, Any]) -> bool:
-    name_pattern = rule.get("method_name")
-    if name_pattern and not re.search(str(name_pattern), method["name"]):
+    if rule.get("method_name") and not _rule_search(rule, "method_name", method["name"]):
         return False
-    return_pattern = rule.get("return_type_pattern")
-    if return_pattern and not re.search(str(return_pattern), method.get("return_type", "")):
+    if rule.get("return_type_pattern") and not _rule_search(
+        rule, "return_type_pattern", method.get("return_type", "")
+    ):
         return False
-    param_pattern = rule.get("param_type_pattern")
-    if param_pattern and not any(
-        re.search(str(param_pattern), param.get("type", ""))
+    if rule.get("param_type_pattern") and not any(
+        _rule_search(rule, "param_type_pattern", param.get("type", ""))
         for param in method.get("params", [])
     ):
         return False
-    variable_pattern = rule.get("variable_type_pattern")
-    if variable_pattern and not any(
-        re.search(str(variable_pattern), type_name)
+    if rule.get("variable_type_pattern") and not any(
+        _rule_search(rule, "variable_type_pattern", type_name)
         for type_name in method.get("variables", {}).values()
     ):
         return False
-    extends_pattern = rule.get("class_extends_pattern")
-    if extends_pattern and not any(
-        re.search(str(extends_pattern), item) for item in method.get("class_extends", [])
+    if rule.get("class_extends_pattern") and not any(
+        _rule_search(rule, "class_extends_pattern", item)
+        for item in method.get("class_extends", [])
     ):
         return False
-    implements_pattern = rule.get("class_implements_pattern")
-    if implements_pattern and not any(
-        re.search(str(implements_pattern), item) for item in method.get("class_implements", [])
+    if rule.get("class_implements_pattern") and not any(
+        _rule_search(rule, "class_implements_pattern", item)
+        for item in method.get("class_implements", [])
     ):
         return False
     annotations = " ".join(method["annotations"] + method["class_annotations"])
-    present = rule.get("method_annotations_present") or []
-    absent = rule.get("method_annotations_absent") or []
-    if present and not all(re.search(str(item), annotations) for item in present):
+    present = rule.get("_method_annotations_present_re")
+    absent = rule.get("_method_annotations_absent_re")
+    if present is None:
+        present = [re.compile(str(item)) for item in rule.get("method_annotations_present") or []]
+    if absent is None:
+        absent = [re.compile(str(item)) for item in rule.get("method_annotations_absent") or []]
+    if present and not all(item.search(annotations) for item in present):
         return False
-    if absent and any(re.search(str(item), annotations) for item in absent):
+    if absent and any(item.search(annotations) for item in absent):
         return False
     return True
 
 
-def scan(repo: Path, context: dict[str, Any], rule_dir: Path) -> list[dict[str, Any]]:
+def _update_stats(stats: dict[str, int], path: str, text: str) -> None:
+    suffix = Path(path).suffix.lower()
+    stats["files"] = stats.get("files", 0) + 1
+    stats["lines"] = stats.get("lines", 0) + len(text.splitlines())
+    if suffix == ".java":
+        stats["java_files"] = stats.get("java_files", 0) + 1
+        stats["classes"] = stats.get("classes", 0) + len(CLASS_DECL_RE.findall(text))
+        stats["sql_statements"] = stats.get("sql_statements", 0) + len(
+            JAVA_SQL_ANN_RE.findall(text)
+        )
+    elif suffix == ".sql":
+        stats["sql_files"] = stats.get("sql_files", 0) + 1
+        stats["sql_statements"] = stats.get("sql_statements", 0) + sum(
+            1
+            for line in text.splitlines()
+            if line.strip().endswith(";") and not line.strip().startswith("--")
+        )
+    elif suffix == ".xml" and (
+        "mapper" in path.lower() or "mybatis" in path.lower() or "<mapper" in text[:4000]
+    ):
+        stats["sql_files"] = stats.get("sql_files", 0) + 1
+        stats["sql_statements"] = stats.get("sql_statements", 0) + len(
+            SQL_TAG_RE.findall(text)
+        )
+    if suffix in {".yml", ".yaml", ".properties"}:
+        stats["config_files"] = stats.get("config_files", 0) + 1
+
+
+def scan(
+    repo: Path,
+    context: dict[str, Any],
+    rule_dir: Path,
+    scope: str = "diff",
+    stats_out: dict[str, int] | None = None,
+    errors_out: list[dict[str, str]] | None = None,
+    cache: Any | None = None,
+    rules_hash: str = "",
+    incremental_paths: set[str] | None = None,
+) -> list[dict[str, Any]]:
     automated, _ = load_rules(rule_dir)
     findings: list[dict[str, Any]] = []
+    full_scan = str(scope).lower() == "full"
+    rule_counts: dict[str, int] = {}
+    rule_limits = {
+        str(rule.get("id") or ""): int(rule.get("full_scan_limit", 20) or 20)
+        for rule in automated
+    }
+    if full_scan and cache is not None and not rules_hash:
+        rules_hash = rules_fingerprint(rule_dir)
 
     for file_info in context.get("files", []):
         path = file_info.get("path", "")
         if not path or _is_test_path(path):
             continue
         added = set(int(n) for n in file_info.get("added_lines", []))
-        if not added:
+        if not added and not full_scan:
             continue
 
         target = repo / path
@@ -343,28 +470,66 @@ def scan(repo: Path, context: dict[str, Any], rule_dir: Path) -> list[dict[str, 
 
         try:
             lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
+        except Exception as exc:
+            if errors_out is not None:
+                errors_out.append({"file": path, "error": f"读取失败：{exc}"})
             continue
+        if stats_out is not None:
+            try:
+                _update_stats(stats_out, path, "\n".join(lines))
+            except Exception as exc:
+                if errors_out is not None:
+                    errors_out.append({"file": path, "error": f"统计失败：{exc}"})
+        if full_scan:
+            added = set(range(1, len(lines) + 1))
+
+        cache_key = ""
+        if full_scan and cache is not None:
+            file_hash = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+            cache_key = f"findings:{path}:{file_hash}:{rules_hash}:v{CACHE_VERSION}"
+            if incremental_paths is None or path not in incremental_paths:
+                cached = cache.get(cache_key)
+                if isinstance(cached, list):
+                    for item in cached:
+                        rule_id = str(item.get("rule_id") or "")
+                        limit = rule_limits.get(rule_id, 20)
+                        if rule_counts.get(rule_id, 0) >= limit:
+                            continue
+                        item["introduced_by_change"] = False
+                        findings.append(item)
+                        rule_counts[rule_id] = rule_counts.get(rule_id, 0) + 1
+                    continue
 
         is_java = path.lower().endswith(".java")
-        methods = parse_java_methods(lines) if is_java else []
-        comments = _comment_lines(lines)
+        try:
+            methods = parse_java_methods(lines) if is_java else []
+            comments = _comment_lines(lines)
+        except Exception as exc:
+            if errors_out is not None:
+                errors_out.append({"file": path, "error": f"解析失败：{exc}"})
+            continue
         added -= comments
         if not added:
             continue
 
+        file_start = len(findings)
         for rule in automated:
             if not rule.get("enabled", True):
                 continue
+            if full_scan and rule.get("full_scan") is False:
+                continue
             if not _matches_extension(path, rule.get("applies_to", [])):
                 continue
-            pattern = rule.get("pattern")
-            if not pattern:
+            if rule.get("_invalid_regex"):
                 continue
-            flags = re.MULTILINE | (re.DOTALL if rule.get("dotall") else 0)
-            try:
-                regex = re.compile(pattern, flags)
-            except re.error:
+            if rule.get("path_pattern") and not _rule_search(rule, "path_pattern", path):
+                continue
+            if rule.get("exclude_path_pattern") and _rule_search(rule, "exclude_path_pattern", path):
+                continue
+            if not rule.get("pattern"):
+                continue
+            regex = rule.get("_pattern_re")
+            if regex is None:
                 continue
 
             context_lines = int(rule.get("context_lines", 0) or 0)
@@ -372,9 +537,9 @@ def scan(repo: Path, context: dict[str, Any], rule_dir: Path) -> list[dict[str, 
             near_lines = int(rule.get("near_lines", 5) or 5)
             absent_pattern = rule.get("absent_pattern")
             exclude_pattern = rule.get("exclude_pattern")
-            near_regex = re.compile(near_pattern) if near_pattern else None
-            absent_regex = re.compile(absent_pattern) if absent_pattern else None
-            exclude_regex = re.compile(exclude_pattern) if exclude_pattern else None
+            near_regex = rule.get("_near_pattern_re")
+            absent_regex = rule.get("_absent_pattern_re")
+            exclude_regex = rule.get("_exclude_pattern_re")
             scope = str(rule.get("scope") or "auto").lower()
             min_occurrences = int(rule.get("min_occurrences", 0) or 0)
             hit_lines: list[int] = []
@@ -459,7 +624,10 @@ def scan(repo: Path, context: dict[str, Any], rule_dir: Path) -> list[dict[str, 
                             continue
                         if exclude_regex and exclude_regex.search(text):
                             continue
-                        if method:
+                        near_scope = str(rule.get("near_scope") or "")
+                        if near_scope == "loop":
+                            near_start, near_end = candidate, _block_end(lines, candidate)
+                        elif method and near_scope != "line":
                             near_start, near_end = method["start_line"], method["end_line"]
                         else:
                             near_start = max(1, candidate - near_lines)
@@ -471,8 +639,12 @@ def scan(repo: Path, context: dict[str, Any], rule_dir: Path) -> list[dict[str, 
                             continue
                         hit_lines.append(candidate)
 
-            # 同一规则、同一文件最多保留 5 条，避免刷屏
-            for line_no in sorted(set(hit_lines))[:5]:
+            # 同一规则、同一文件最多保留 5 条；全库模式再限制单规则总量，避免刷屏
+            rule_id = str(rule.get("id") or "")
+            full_limit = int(rule.get("full_scan_limit", 20) or 20)
+            remaining = max(0, full_limit - rule_counts.get(rule_id, 0)) if full_scan else 5
+            for line_no in sorted(set(hit_lines))[:min(5, remaining)]:
+                rule_counts[rule_id] = rule_counts.get(rule_id, 0) + 1
                 evidence = lines[line_no - 1].strip()
                 findings.append(
                     {
@@ -486,12 +658,16 @@ def scan(repo: Path, context: dict[str, Any], rule_dir: Path) -> list[dict[str, 
                         "impact": str(rule.get("impact") or ""),
                         "suggestion": str(rule.get("suggestion") or rule.get("message") or ""),
                         "confidence": str(rule.get("confidence") or "medium"),
+                        "needs_context": bool(rule.get("needs_context")),
                         "status": "待确认",
-                        "introduced_by_change": line_no in added,
-                        "rule_id": str(rule.get("id") or ""),
+                        "introduced_by_change": False if full_scan else line_no in added,
+                        "rule_id": rule_id,
                         "source": "rule",
                     }
                 )
+
+        if full_scan and cache is not None and cache_key:
+            cache.set(cache_key, findings[file_start:])
 
     return findings
 

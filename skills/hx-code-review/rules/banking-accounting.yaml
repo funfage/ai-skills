@@ -10,6 +10,7 @@ rules:
     min_occurrences: 2
     exclude_pattern: '\.map\s*\(|orElseGet|orElseThrow|ifPresent'
     method_annotations_absent: ["Transactional"]
+    full_scan: false
     message: 同一方法内存在多次写操作（含远程调用），但方法或类上没有 @Transactional。
     impact: 本地写与远程调用不一致时可能出现部分成功，账务和业务状态错位。
     suggestion: 本地多写使用事务；跨服务调用补充补偿、对账或事务消息，避免只靠本地事务。

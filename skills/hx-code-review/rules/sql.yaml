@@ -4,12 +4,34 @@ rules:
     title: MyBatis 中使用 ${} 拼接
     severity: high
     category: SQL注入
-    applies_to: [".xml", ".java"]
+    applies_to: [".xml"]
+    path_pattern: '(?i)(mapper|mybatis|sqlmap|dao)'
+    exclude_path_pattern: '(?i)pom\.xml$'
     pattern: '\$\{'
-    exclude_pattern: '@Value|@ConfigurationProperties|@PropertySource|@ConditionalOnProperty'
+    exclude_pattern: >-
+      (?i)(\$\{[^}]*\.(customSqlSegment|sqlSegment|sqlSelect|sqlWhere|sqlOrderBy|sqlJoin|paramNameValuePairs)\s*\}|@Value|@ConfigurationProperties|@PropertySource|@ConditionalOnProperty)
+    near_pattern: >-
+      (?i)(select\s|from\s|where\s|order\s+by|group\s+by|insert\s+into|update\s+\w+|delete\s+from|join\s)
     message: ${} 是字符串直接拼接，存在 SQL 注入风险。
     impact: 可被构造参数注入任意 SQL。
     suggestion: 改为 #{} 预编译参数；必须动态拼接时使用白名单校验。
+    confidence: high
+    enabled: true
+
+  - id: SQL-009
+    title: Java 字符串中使用 ${} 拼接 SQL
+    severity: high
+    category: SQL注入
+    applies_to: [".java"]
+    scope: method
+    pattern: '\$\{'
+    near_pattern: >-
+      (?i)(select\s|insert\s+into|update\s+\w+|delete\s+from|where\s|order\s+by|group\s+by)
+    exclude_pattern: >-
+      (?i)(@Value|@ConfigurationProperties|@PropertySource|@ConditionalOnProperty|\$\{[^}]*\.(customSqlSegment|sqlSegment|sqlSelect|sqlWhere|sqlOrderBy|sqlJoin|paramNameValuePairs)\s*\})
+    message: Java 字符串中的 SQL 使用 ${} 直接替换。
+    impact: 外部参数可改变 SQL 结构，形成 SQL 注入。
+    suggestion: 改为 #{} 预编译参数；表名/列名等无法参数化时使用白名单。
     confidence: high
     enabled: true
 

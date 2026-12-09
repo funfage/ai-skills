@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.6.0
+
+- 新增 `index_repo.py`：类、方法、注解、Controller 路由、调用、SQL 与配置键索引，支持 `--since` 增量；
+- 新增 `build_call_graph.py`：方法级调用图与 `Class#method` 调用方/被调方查询；
+- 新增 `select_context.py`：按角色、变更和风险评分选文件，生成受字符预算约束的 `context-pack.json/.md`，并附带调用关系；
+- 新增 `run_batches.py plan/merge/mark`：分批、断点续跑、AI 结果按文件哈希缓存与去重合并；
+- 新增 `profile_report.py` 与 `timing.json`：输出预检、收集、规则、合并、渲染各阶段耗时；
+- 修复 Java 方法解析不支持嵌套泛型返回值的问题（如 `ApiResponse<Map<String, Object>>`）。
+
+## 1.5.0
+
+- 规则正则改为加载时预编译，去掉每个文件重复编译；统计合并进扫描，避免二次全量读文件；
+- 新增 `.hx-review-cache/` 文件哈希缓存与 `--since <ref>` 增量全库扫描，未变更文件直接复用规则结果；
+- 新增 `scripts/doctor.py` 环境自检：Python 依赖、git、分支、浅克隆、工作区、磁盘、输出目录、Java；
+- 新增统一命令封装：git 命令 120 秒超时、超时重试、`GIT_TERMINAL_PROMPT=0`、结构化 stderr；
+- 支持 `--keep-going` / `--fail-fast`，单文件或单阶段失败写入 `manifest.json` 的 `errors`，不拖垮整份报告；
+- merge-base 失败时自动降级为 `base..head` 比较，并在报告中提示。
+
+## 1.4.0
+
+- 新增 `rules/banking-security.yaml`，落地 26 条安全规则（SEC-011~037）：
+  - 注入与反序列化：XXE、Fastjson AutoType、XStream/SnakeYAML、Jackson 默认类型、SpEL/OGNL、命令拼接；
+  - 认证与业务：JWT 未验签、会话固定、回调未验签、MQ 消费无幂等、定时任务可 HTTP 触发；
+  - 文件与网络：上传路径穿越、上传校验缺失、解压炸弹、SSRF、明文 HTTP；
+  - 加密与配置：弱算法/ECB、硬编码 IV/密钥、Actuator/Swagger/Redis/Nacos 配置、异常信息外泄、批量赋值、缺少 `@Valid`、下载路径拼接、日志注入；
+- 规则新增 `needs_context` 标记：diff 模式默认隐藏缺少调用链的安全线索，只在说明中提示数量；`--scope full` 时保留并标为低置信度；
+- 新增 `--scope full`：用 `git ls-files` 对当前分支做全库扫描，不要求基线，结果全部按存量处理；
+- AI 提示词补齐 15 项安全必查项，以及调用链、三问验证、敏感值脱敏和“无法确认不入清单”的约束；
+- 报告新增扫描统计：Java 文件/类、SQL 文件/语句、配置文件、代码行数，Markdown/HTML/Excel/终端同步展示；
+- SQL 注入规则降噪：`SQL-001` 仅扫描 mapper XML，新增 `SQL-009` 处理 Java SQL 字符串；排除 `pom.xml`、配置占位符和 MyBatis-Plus `ew.*SqlSegment` 等安全片段；
+- 移除低价值规则 `SEC-028`、`SEC-038`、`JS-007`、`JS-014`，低优先级规则只保留 `JS-002`、`SQL-002`；
+- 问题清单表格改为固定列宽，位置列 170px；证据改为整行全宽展开，修复表格溢出和代码被挤压的问题。
+
 ## 1.3.0
 
 - 规则引擎升级为结构化代码模式识别：

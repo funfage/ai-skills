@@ -72,18 +72,6 @@ rules:
     confidence: medium
     enabled: true
 
-  - id: JS-007
-    title: 捕获过于宽泛的 Exception
-    severity: low
-    category: 异常处理
-    applies_to: [".java"]
-    pattern: 'catch\s*\(\s*Exception\s+'
-    message: 直接捕获 Exception 容易把不可恢复错误一起吞掉。
-    impact: 隐藏真实问题，异常处理粒度不足。
-    suggestion: 捕获具体异常；确实需要兜底时，记录完整异常并明确处理策略。
-    confidence: medium
-    enabled: true
-
   - id: JS-008
     title: 静态可变集合
     severity: medium
@@ -146,16 +134,6 @@ rules:
     check: 检查 RestTemplate/WebClient 是否配置连接和读取超时。
     suggestion: 显式设置 connectTimeout/readTimeout，并配置重试策略。
 
-  - id: JS-014
-    title: "@RequestMapping 未限定 HTTP 方法"
-    severity: low
-    category: 接口规范
-    applies_to: [".java"]
-    manual: true
-    layer: Controller
-    check: 检查 @RequestMapping 是否限定 GET/POST 等方法。
-    suggestion: 使用 @GetMapping/@PostMapping，或显式指定 method。
-
   - id: JS-015
     title: "@Scheduled 缺少分布式互斥"
     severity: high
@@ -192,8 +170,9 @@ rules:
     category: 事务
     applies_to: [".java"]
     pattern: 'for\s*\('
-    near_pattern: '(?:update|insert|delete|reduce|release|lock)\w*\s*\('
-    near_lines: 10
+    near_pattern: >-
+      (?:(?:Repository|Mapper|Dao|Template)\.(?:save|saveAll|insert|update|delete|remove|reduce\w*|release\w*|lock\w*|deduct\w*|batch\w*)\s*\(|(?:jdbcTemplate|sqlSession|entityManager)\.(?:update|insert|delete|batchUpdate)\s*\()
+    near_scope: loop
     message: 循环内逐条执行写库，可能产生 N 次数据库调用，且部分成功时缺少明确的事务边界。
     impact: 数据可能部分成功、部分失败；高并发下数据库压力明显增大。
     suggestion: 确认方法处于同一事务；能批量则改为批量 SQL，不能批量则补充失败补偿和影响行数校验。

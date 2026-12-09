@@ -14,7 +14,7 @@
       <h1>{{ meta.project }} 代码评审报告</h1>
       <p class="meta">
         {{ meta.base_ref }} ... {{ meta.head_ref }}
-        ｜ 提交 {{ meta.commits }} 个 ｜ 变更 {{ meta.changed_files }} 个文件
+        ｜ 提交 {{ meta.commits }} 个 ｜ {{ "扫描" if meta.review_mode == "full" else "变更" }} {{ meta.changed_files }} 个文件
         ｜ {{ meta.generated_at }}
       </p>
     </div>
@@ -47,7 +47,11 @@
       <tbody>
         <tr><th>仓库</th><td>{{ meta.repo }}</td><th>评审模式</th><td>{{ meta.review_mode }}</td></tr>
         <tr><th>base</th><td>{{ meta.base_ref }}</td><th>head</th><td>{{ meta.head_ref }}</td></tr>
-        <tr><th>merge-base</th><td>{{ meta.merge_base }}</td><th>变更文件</th><td>{{ meta.changed_files }}</td></tr>
+        <tr><th>merge-base</th><td>{{ meta.merge_base }}</td><th>{{ "扫描文件" if meta.review_mode == "full" else "变更文件" }}</th><td>{{ meta.changed_files }}</td></tr>
+        {% if stats %}
+        <tr><th>Java 文件 / 类</th><td>{{ stats.java_files }} / {{ stats.classes }}</td><th>SQL 文件 / 语句</th><td>{{ stats.sql_files }} / {{ stats.sql_statements }}</td></tr>
+        <tr><th>配置文件</th><td>{{ stats.config_files }}</td><th>代码行数</th><td>{{ stats.lines }}</td></tr>
+        {% endif %}
         <tr><th>skill 版本</th><td>{{ meta.skill_version }}</td><th>模板版本</th><td>{{ meta.template_version }}</td></tr>
         <tr><th>排除项</th><td colspan="3">{{ meta.excluded|join("、") }}</td></tr>
       </tbody>
@@ -85,7 +89,18 @@
     </div>
 
     {% if findings %}
-    <table>
+    <div class="table-wrap">
+    <table class="findings-table">
+      <colgroup>
+        <col class="col-id">
+        <col class="col-sev">
+        <col class="col-cat">
+        <col class="col-intro">
+        <col class="col-loc">
+        <col class="col-issue">
+        <col class="col-suggest">
+        <col class="col-evidence">
+      </colgroup>
       <thead>
         <tr>
           <th>ID</th>
@@ -95,12 +110,13 @@
           <th>位置</th>
           <th>问题</th>
           <th>建议</th>
-          <th>证据 / 影响</th>
+          <th>证据</th>
         </tr>
       </thead>
       <tbody id="findings-body">
         {% for f in findings %}
         <tr class="finding-row"
+            data-finding="{{ loop.index }}"
             data-severity="{{ f.severity }}"
             data-category="{{ f.category }}"
             data-status="{{ f.status }}">
@@ -111,23 +127,28 @@
           <td class="location">{{ f.file }}:{{ f.line }}</td>
           <td>{{ f.issue }}</td>
           <td>{{ f.suggestion }}</td>
-          <td>
-            <details>
-              <summary>查看证据</summary>
-              <pre>{{ f.evidence or "未提供代码片段" }}</pre>
-              {% if f.impact %}<p class="muted"><strong>影响：</strong>{{ f.impact }}</p>{% endif %}
-              <p class="muted">
-                置信度：{{ f.confidence|confidence_label }}
-                {% if f.rule_id %}｜规则：{{ f.rule_id }}{% endif %}
-                ｜本次引入：{{ f.introduced_by_change|yes_no }}
-                {% if f.blame_commit %}｜引入提交：{{ f.blame_commit }}{% endif %}
-              </p>
-            </details>
+          <td class="evidence-cell">
+            <button type="button" class="evidence-btn"
+                    aria-expanded="false"
+                    aria-controls="evidence-{{ loop.index }}">查看证据</button>
+          </td>
+        </tr>
+        <tr class="evidence-row" id="evidence-{{ loop.index }}" data-for="{{ loop.index }}" hidden>
+          <td colspan="8">
+            <pre>{{ f.evidence or "未提供代码片段" }}</pre>
+            {% if f.impact %}<p class="muted"><strong>影响：</strong>{{ f.impact }}</p>{% endif %}
+            <p class="muted">
+              置信度：{{ f.confidence|confidence_label }}
+              {% if f.rule_id %}｜规则：{{ f.rule_id }}{% endif %}
+              ｜本次引入：{{ f.introduced_by_change|yes_no }}
+              {% if f.blame_commit %}｜引入提交：{{ f.blame_commit }}{% endif %}
+            </p>
           </td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
+    </div>
     {% else %}
       <div class="empty">未发现规则或 AI 语义评审问题。</div>
     {% endif %}
@@ -200,6 +221,22 @@
   const keyword = document.getElementById("filter-keyword");
   const visible = document.getElementById("visible-count");
 
+  function evidenceFor(row) {
+    return document.getElementById("evidence-" + row.dataset.finding);
+  }
+
+  document.querySelectorAll(".evidence-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      const row = btn.closest(".finding-row");
+      const detail = evidenceFor(row);
+      if (!detail) return;
+      const open = detail.hidden;
+      detail.hidden = !open;
+      btn.setAttribute("aria-expanded", String(open));
+      btn.textContent = open ? "收起证据" : "查看证据";
+    });
+  });
+
   function apply() {
     const sev = severity.value;
     const cat = category.value;
@@ -214,6 +251,15 @@
         && (!st || row.dataset.status === st)
         && (!kw || text.indexOf(kw) >= 0);
       row.hidden = !ok;
+      const detail = evidenceFor(row);
+      if (detail && !ok) {
+        detail.hidden = true;
+        const btn = row.querySelector(".evidence-btn");
+        if (btn) {
+          btn.setAttribute("aria-expanded", "false");
+          btn.textContent = "查看证据";
+        }
+      }
       if (ok) count += 1;
     });
     visible.textContent = String(count);

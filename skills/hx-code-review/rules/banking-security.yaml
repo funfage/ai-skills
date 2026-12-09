@@ -1,0 +1,406 @@
+version: 1
+# 银行安全审查规则包（SEC-011 起）
+# needs_context: true 表示规则只能给出线索，需要调用链/参数来源/人工确认；
+# diff 模式默认不输出这类线索，全库扫描时保留并标记为低置信度。
+rules:
+  - id: SEC-011
+    title: XML 解析未禁用外部实体（XXE）
+    severity: high
+    category: 安全-注入
+    applies_to: [".java"]
+    scope: method
+    pattern: >-
+      (?i)(DocumentBuilderFactory|SAXParserFactory|XMLInputFactory|TransformerFactory)\.newInstance\s*\(
+    absent_pattern: >-
+      (?i)(disallow-doctype-decl|ACCESS_EXTERNAL_DTD|ACCESS_EXTERNAL_STYLESHEET|SUPPORT_DTD|external-general-entities|setExpandEntityReferences\s*\(\s*false)
+    message: 创建 XML 解析器后未禁用 DTD 或外部实体。
+    impact: 可被 XXE 读取本地文件、探测内网或造成拒绝服务。
+    suggestion: 显式设置 disallow-doctype-decl、ACCESS_EXTERNAL_DTD/STYLESHEET 为 false；优先使用安全的解析封装。
+    confidence: medium
+    enabled: true
+
+  - id: SEC-012
+    title: Fastjson 开启 AutoType
+    severity: high
+    category: 安全-反序列化
+    applies_to: [".java"]
+    pattern: >-
+      (?i)(SupportAutoType|autoTypeSupport\s*[:=]\s*true|setAutoTypeSupport\s*\(\s*true|ParserConfig\.getGlobalInstance\s*\(\s*\)\s*\.setAutoTypeSupport)
+    message: 开启 Fastjson AutoType 会放大反序列化利用面。
+    impact: 攻击者可构造恶意类描述触发远程代码执行。
+    suggestion: 关闭 AutoType；使用 safeMode 或显式白名单，并升级到安全版本。
+    confidence: high
+    enabled: true
+
+  - id: SEC-013
+    title: XStream/SnakeYAML 反序列化外部数据
+    severity: high
+    category: 安全-反序列化
+    applies_to: [".java"]
+    scope: method
+    multiline: true
+    pattern: >-
+      (new\s+XStream[\s\S]{0,120}\.fromXML\s*\(|new\s+Yaml\s*\([^)]*\)\s*\.load\s*\()
+    message: 使用 XStream 或 SnakeYAML 直接反序列化不可信数据。
+    impact: 可触发任意类实例化，导致远程代码执行。
+    suggestion: XStream 启用白名单并升级；SnakeYAML 使用 SafeConstructor 或限定可加载类型。
+    confidence: medium
+    enabled: true
+
+  - id: SEC-014
+    title: Jackson 开启默认类型信息
+    severity: high
+    category: 安全-反序列化
+    applies_to: [".java"]
+    pattern: >-
+      (enableDefaultTyping\s*\(|activateDefaultTyping\s*\()
+    message: 开启 Jackson 默认类型会引入多态反序列化风险。
+    impact: 攻击者可指定任意实现类，组合利用后可执行任意代码。
+    suggestion: 关闭默认类型；必须使用时配置合法子类型白名单。
+    confidence: high
+    enabled: true
+
+  - id: SEC-015
+    title: SpEL/OGNL 表达式注入
+    severity: high
+    category: 安全-注入
+    applies_to: [".java"]
+    scope: method
+    multiline: true
+    pattern: >-
+      (SpelExpressionParser[\s\S]{0,120}parseExpression\s*\(|parseExpression\s*\(\s*[^"']|Ognl\.getValue\s*\()
+    message: 使用 SpEL/OGNL 解析表达式，需确认表达式是否来自外部输入。
+    impact: 外部可控表达式可直接执行任意方法，导致远程代码执行。
+    suggestion: 禁止外部输入进入表达式；必须使用时改为固定模板或严格白名单。
+    confidence: low
+    needs_context: true
+    enabled: true
+
+  - id: SEC-016
+    title: 命令执行存在字符串拼接
+    severity: high
+    category: 安全-注入
+    applies_to: [".java"]
+    scope: method
+    multiline: true
+    pattern: >-
+      (Runtime\.getRuntime\s*\(\s*\)\.exec|new\s+ProcessBuilder)\s*\([^;]{0,200}(\+|String\.format)
+    message: 拼接外部参数执行系统命令。
+    impact: 可执行任意系统命令，导致服务器沦陷。
+    suggestion: 避免拼接；使用参数数组和命令白名单，禁止 shell 解释。
+    confidence: medium
+    enabled: true
+
+  - id: SEC-017
+    title: JWT 未验签或使用 alg none
+    severity: high
+    category: 安全-认证
+    applies_to: [".java"]
+    pattern: >-
+      (parseClaimsJwt\s*\(|SignatureAlgorithm\.NONE|signWith\s*\([^,]+,\s*"[^"]{1,120}"|signWith\s*\([^,]+,\s*'[^']{1,120}')
+    message: JWT 解析/签名方式不安全，可能未校验签名或使用硬编码密钥。
+    impact: 攻击者可伪造任意身份令牌，绕过认证。
+    suggestion: 使用非对称或足够强度的密钥验签；禁止 none 算法；密钥放入密钥管理。
+    confidence: medium
+    enabled: true
+
+  - id: SEC-018
+    title: 登录流程疑似会话固定
+    severity: medium
+    category: 安全-认证
+    applies_to: [".java"]
+    scope: method
+    method_name: '(?i)(login|signin|authenticate|doLogin)'
+    pattern: >-
+      getSession\s*\(
+    absent_pattern: >-
+      (invalidate\s*\(|changeSessionId\s*\()
+    message: 登录成功后未更换会话 ID。
+    impact: 攻击者可预置会话 ID 劫持登录后的会话。
+    suggestion: 登录成功后调用 changeSessionId 或先 invalidate 再创建新会话。
+    confidence: low
+    needs_context: true
+    enabled: true
+
+  - id: SEC-019
+    title: 上传文件名直接参与路径拼接
+    severity: high
+    category: 安全-文件
+    applies_to: [".java"]
+    scope: method
+    multiline: true
+    pattern: >-
+      getOriginalFilename\s*\(\s*\)
+    near_pattern: >-
+      (transferTo\s*\(|new\s+File\s*\(|Paths\.get\s*\(|FileUtils\.copy)
+    message: 直接使用上传原始文件名落盘，需确认是否做了路径清洗。
+    impact: 可通过 ../ 或绝对路径写入任意目录，覆盖关键文件。
+    suggestion: 使用服务端生成文件名；如保留原名，先取 basename 并校验目录边界。
+    confidence: low
+    needs_context: true
+    enabled: true
+
+  - id: SEC-020
+    title: 文件上传缺少类型和大小校验
+    severity: medium
+    category: 安全-文件
+    applies_to: [".java"]
+    scope: method
+    multiline: true
+    pattern: >-
+      transferTo\s*\(
+    near_pattern: >-
+      MultipartFile
+    absent_pattern: >-
+      (?i)(getSize\s*\(|getContentType\s*\(|checkFile|validateFile|maxSize|allowedTypes|contentType)
+    message: 上传接口未校验文件大小或类型。
+    impact: 可上传超大文件或可执行文件，造成存储耗尽或后续解析风险。
+    suggestion: 限制大小、校验扩展名和 MIME、落盘后重命名，并对内容做安全检测。
+    confidence: low
+    needs_context: true
+    enabled: true
+
+  - id: SEC-021
+    title: 解压流程缺少大小限制
+    severity: medium
+    category: 安全-文件
+    applies_to: [".java"]
+    scope: method
+    multiline: true
+    pattern: >-
+      new\s+ZipInputStream\s*\(
+    absent_pattern: >-
+      (?i)(getSize\s*\(|maxSize|maxEntrySize|entrySize|limit|threshold)
+    message: 解压 zip 时未限制单文件或总解压大小。
+    impact: 可被 zip bomb 耗尽磁盘或内存。
+    suggestion: 限制条目数量、单文件大小和总解压大小，超限立即终止。
+    confidence: low
+    needs_context: true
+    enabled: true
+
+  - id: SEC-022
+    title: 外部 URL 直接发起请求（SSRF）
+    severity: high
+    category: 安全-SSRF
+    applies_to: [".java"]
+    scope: method
+    multiline: true
+    pattern: >-
+      (new\s+URL\s*\([^)]*\)\s*\.\s*(openConnection|openStream)\s*\(|(restTemplate|RestTemplate|okHttpClient|OkHttpClient|httpClient|HttpClient|webClient|WebClient)\.(getForObject|getForEntity|postForObject|postForEntity|exchange|execute|newCall)\s*\(\s*[^"'])
+    message: 外部请求地址来自变量，需确认是否允许用户控制。
+    impact: 可探测内网、访问元数据服务或攻击内网系统。
+    suggestion: 目标地址使用白名单；解析域名后校验 IP，禁止重定向到内网。
+    confidence: low
+    needs_context: true
+    enabled: true
+
+  - id: SEC-023
+    title: 使用弱加密算法或 ECB 模式
+    severity: high
+    category: 安全-加密
+    applies_to: [".java"]
+    pattern: >-
+      (?i)Cipher\.getInstance\s*\(\s*"(DES|DESede|AES/ECB|RSA/ECB|Blowfish)
+    message: 使用已淘汰的加密算法或不安全的 ECB 模式。
+    impact: 密文可被破解或模式泄露明文结构。
+    suggestion: 使用 AES-GCM 等认证加密；避免 DES/3DES/ECB。
+    confidence: high
+    enabled: true
+
+  - id: SEC-024
+    title: 硬编码 IV 或对称密钥
+    severity: high
+    category: 安全-加密
+    applies_to: [".java"]
+    pattern: >-
+      (new\s+IvParameterSpec\s*\(\s*"[^"]+"\s*\.\s*getBytes|new\s+SecretKeySpec\s*\(\s*"[^"]+"\s*\.\s*getBytes)
+    message: IV 或密钥以字面量写在代码中。
+    impact: 密钥随代码泄露，且固定 IV 会破坏语义安全。
+    suggestion: 密钥放入 KMS/配置中心；IV 每次随机生成并随密文保存。
+    confidence: high
+    enabled: true
+
+  - id: SEC-025
+    title: 使用明文 HTTP 调用外部服务
+    severity: medium
+    category: 安全-传输
+    applies_to: [".java"]
+    scope: method
+    pattern: >-
+      (?i)["']http://[^"']+["']
+    near_pattern: >-
+      (RestTemplate|HttpClient|OkHttp|HttpURLConnection|new\s+URL)
+    message: 外部服务调用使用 http 明文协议。
+    impact: 报文可被窃听或篡改，敏感数据可能泄露。
+    suggestion: 改用 https，并校验服务端证书与域名。
+    confidence: low
+    needs_context: true
+    enabled: true
+
+  - id: SEC-026
+    title: Actuator 端点全量暴露
+    severity: high
+    category: 安全-配置
+    applies_to: [".yml", ".yaml", ".properties"]
+    pattern: >-
+      (?i)^\s*management\.endpoints\.web\.exposure\.include\s*[:=]\s*["']?\*
+    message: Actuator 暴露了全部端点。
+    impact: 可读取环境变量、配置、线程栈，甚至触发 shutdown。
+    suggestion: 仅暴露 health/info 等必要端点，并加鉴权或内网限制。
+    confidence: high
+    enabled: true
+
+  - id: SEC-027
+    title: 生产环境开启 Swagger/Knife4j
+    severity: medium
+    category: 安全-配置
+    applies_to: [".yml", ".yaml", ".properties"]
+    pattern: >-
+      (?i)^\s*(knife4j\.enable|springfox\.documentation\.enabled|swagger\.enabled)\s*[:=]\s*true
+    message: 接口文档在生产环境开启。
+    impact: 暴露全部接口、参数和内部错误结构，降低攻击成本。
+    suggestion: 生产关闭文档，或仅内网可访问并加鉴权。
+    confidence: high
+    enabled: true
+
+  - id: SEC-029
+    title: Redis 未配置密码
+    severity: medium
+    category: 安全-配置
+    applies_to: [".yml", ".yaml", ".properties"]
+    pattern: >-
+      (?i)^\s*spring\.(data\.)?redis\.password\s*[:=]\s*$
+    message: Redis 密码为空。
+    impact: Redis 可被未授权访问，导致缓存数据泄露或被写入。
+    suggestion: 配置强密码，限制网络访问，禁用危险命令。
+    confidence: medium
+    enabled: true
+
+  - id: SEC-030
+    title: Nacos 认证关闭
+    severity: high
+    category: 安全-配置
+    applies_to: [".yml", ".yaml", ".properties"]
+    pattern: >-
+      (?i)^\s*nacos\.core\.auth\.enabled\s*[:=]\s*false
+    message: Nacos 鉴权被关闭。
+    impact: 配置和注册中心可被未授权读写，影响面覆盖全部微服务。
+    suggestion: 开启 Nacos 鉴权，更换默认口令，限制控制台网络访问。
+    confidence: high
+    enabled: true
+
+  - id: SEC-031
+    title: 异常信息直接返回前端
+    severity: medium
+    category: 安全-异常
+    applies_to: [".java"]
+    scope: method
+    method_annotations_present: ['(GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|RequestMapping|RestController)']
+    pattern: >-
+      return\s+[^;]*(e\.getMessage\s*\(|e\.toString\s*\(|getStackTrace\s*\(|String\.valueOf\s*\(\s*e\s*\))
+    message: 把异常消息或堆栈直接返回给调用方。
+    impact: 泄露内部类名、SQL、路径等信息，辅助攻击者构造利用链。
+    suggestion: 统一异常处理，对外返回通用错误码，详细堆栈只写服务端日志。
+    confidence: medium
+    enabled: true
+
+  - id: SEC-032
+    title: 支付/回调接口缺少验签
+    severity: high
+    category: 安全-业务
+    applies_to: [".java"]
+    scope: method
+    method_name: '(?i)(notify|callback|webhook)'
+    pattern: '@(PostMapping|RequestMapping)'
+    absent_pattern: >-
+      (?i)(verify|checkSign|signVerify|rsa|hmac|Signature)
+    message: 支付或回调接口未发现验签逻辑。
+    impact: 可伪造成功通知，造成订单状态被篡改或资金损失。
+    suggestion: 按渠道规范验签，校验金额、订单号和状态，并做幂等处理。
+    confidence: low
+    needs_context: true
+    enabled: true
+
+  - id: SEC-033
+    title: MQ 消费缺少幂等处理
+    severity: high
+    category: 安全-消息
+    applies_to: [".java"]
+    scope: method
+    multiline: true
+    pattern: >-
+      (?i)@(RocketMQMessageListener|KafkaListener|RabbitListener|JmsListener)
+    absent_pattern: >-
+      (?i)(idempot|dedup|setIfAbsent|setnx|duplicate|existsBy|唯一)
+    message: 消息消费方法未发现幂等控制。
+    impact: 重复投递会重复入账、重复发货或重复扣减。
+    suggestion: 以业务唯一键落库去重，或使用 Redis 原子标记，并保证消费与业务在同一事务边界内。
+    confidence: low
+    needs_context: true
+    enabled: true
+
+  - id: SEC-034
+    title: 定时任务可能被 HTTP 触发
+    severity: medium
+    category: 安全-任务
+    applies_to: [".java"]
+    scope: method
+    pattern: >-
+      @Scheduled\s*\(
+    near_pattern: >-
+      (?i)@(Get|Post|Put|Delete|Patch|Request)Mapping
+    message: 同一方法同时具备定时执行和 HTTP 映射。
+    impact: 外部请求可提前触发跑批，造成重复处理或越权操作。
+    suggestion: 调度入口与 HTTP 入口分离；跑批方法只由调度器触发并校验执行权限。
+    confidence: low
+    needs_context: true
+    enabled: true
+
+  - id: SEC-035
+    title: 请求体直接绑定实体对象
+    severity: medium
+    category: 安全-协议
+    applies_to: [".java"]
+    scope: method
+    param_type_pattern: '(?i)(DO|Entity|Model|PO)$'
+    pattern: >-
+      @RequestBody
+    message: Controller 直接把请求体绑定到实体/DO。
+    impact: 可批量赋值修改未授权字段，如状态、余额、角色。
+    suggestion: 使用专用 DTO，只映射允许字段；敏感字段在服务端赋值。
+    confidence: low
+    needs_context: true
+    enabled: true
+
+  - id: SEC-036
+    title: 请求体缺少参数校验
+    severity: medium
+    category: 安全-协议
+    applies_to: [".java"]
+    scope: method
+    pattern: >-
+      @RequestBody
+    absent_pattern: >-
+      @(Valid|Validated)\b
+    message: 请求体参数未使用 @Valid/@Validated 校验。
+    impact: 缺失必填、长度、范围校验，可能引发越权或异常数据落库。
+    suggestion: DTO 上加约束注解，方法参数加 @Valid，并统一处理校验异常。
+    confidence: low
+    needs_context: true
+    enabled: true
+
+  - id: SEC-037
+    title: 文件路径由请求参数拼接
+    severity: high
+    category: 安全-文件
+    applies_to: [".java"]
+    scope: method
+    pattern: >-
+      (new\s+File|Paths\.get)\s*\([^)]*(fileName|filename|filePath|path)\b
+    message: 文件路径由请求参数或变量拼接。
+    impact: 可通过 ../ 读取或覆盖任意文件。
+    suggestion: 路径固定根目录，规范化后校验前缀；文件名使用白名单或服务端生成。
+    confidence: low
+    needs_context: true
+    enabled: true
+

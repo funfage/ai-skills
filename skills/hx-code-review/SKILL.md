@@ -1,9 +1,9 @@
 ---
 name: hx-code-review
-description: 基于 git diff 的 Java/Spring/MyBatis 代码评审，输出 Markdown、Excel、HTML。
-version: 1.3.0
+description: 基于 git diff 或当前分支全库扫描的 Java/Spring/MyBatis 代码评审，内置银行安全规则，输出 Markdown、Excel、HTML。
+version: 1.6.0
 schema_version: "1.0"
-template_version: 1.0.0
+template_version: 1.1.0
 runtime: python3
 dependencies:
   - openpyxl>=3.1
@@ -15,7 +15,7 @@ dependencies:
 
 ## 一句话说明
 
-对当前开发分支相对基线分支的变更做代码评审，输出 Markdown、Excel、HTML 三种报告。
+对当前开发分支相对基线分支的变更做代码评审，或按 `scope=full` 对当前分支做全库扫描，输出 Markdown、Excel、HTML 三种报告。
 
 ## 平台执行方式
 
@@ -44,8 +44,12 @@ dependencies:
 | 参数 | 必填 | 默认 | 说明 |
 |---|---|---|---|
 | repo_path | 是 | 当前目录 | Java 项目根目录 |
-| base_ref | 否 | origin/master | 对比基线，如 origin/master、origin/release/1.2 |
+| base_ref | 否 | origin/master | 对比基线；`scope=full` 时忽略 |
 | head_ref | 否 | HEAD | 当前开发分支或提交 |
+| scope | 否 | diff | `diff`=仅本次变更；`full`=当前分支全库扫描 |
+| since | 否 | 空 | 全库增量基线，只重扫该提交之后的文件，其余命中缓存 |
+| keep-going | 否 | 开 | 单文件/单阶段失败时继续，错误写入 manifest.json |
+| fail-fast | 否 | 关 | 遇到错误立即终止 |
 | formats | 否 | md,xlsx,html | 输出格式 |
 | focus | 否 | - | 重点：transaction,null,concurrency,sql,security |
 | project_name | 否 | 仓库目录名 | 报告中的项目名 |
@@ -53,12 +57,13 @@ dependencies:
 
 ## 前置检查
 
+0. 可先运行 `python3 scripts/doctor.py --repo <repo>` 做环境自检：依赖、git、分支、磁盘、输出目录、Java；
 1. 检查 `.git` 和 `git` 命令；
-2. 检查 `base_ref`、`head_ref` 是否存在；
-3. 计算 `git merge-base`；
-4. 检查是否浅克隆；
-5. 检查工作区是否有未提交修改；
-6. 排除 `target/`、`build/`、`dist/`、`*.lock`、`generated/` 等非业务文件。
+2. 检查 `head_ref` 是否存在；diff 模式还需检查 `base_ref` 并计算 `git merge-base`；
+3. 检查是否浅克隆；
+4. 检查工作区是否有未提交修改；
+5. 排除 `target/`、`build/`、`dist/`、`*.lock`、`generated/` 等非业务文件；
+6. `scope=full` 时用 `git ls-files` 枚举当前分支全部受控文件，不要求基线。
 
 任一硬性条件不满足时停止评审，并说明原因，不要猜测分支。
 
@@ -77,10 +82,38 @@ python3 scripts/review.py \
   --repo <repo> \
   --base <base> \
   --head <head> \
+  --scope diff \
   --out review-output
 ```
 
-`review.py` 会生成 `change-context.json`、`diff.patch`、规则检查结果 `findings.json`，并渲染三种报告。
+全库扫描当前分支：
+
+```bash
+python3 scripts/review.py --repo <repo> --head <branch> --scope full --out review-output
+```
+
+`review.py` 会生成 `change-context.json`、规则检查结果 `findings.json`，并渲染三种报告；diff 模式额外生成 `diff.patch`，全库模式生成空的 `diff.patch` 占位。
+
+全库扫描会在仓库下维护 `.hx-review-cache/`，按“文件内容哈希 + 规则指纹”缓存规则命中；二次扫描或 `--since` 增量扫描时未变更文件直接复用，可删除该目录强制全量重算。规则正则已预编译，统计与扫描合并为一次文件读取。
+
+## 大仓库提效（P1/P2）
+
+大仓库或需要 AI 语义评审时，按以下顺序使用，避免把全库源码塞给模型：
+
+1. **建索引**：`python3 scripts/index_repo.py --repo <repo> --head <branch> --since <commit>`
+   - 生成 `.hx-review-cache/index.json`，包含类、方法、路由、调用、SQL 计数和配置键。
+2. **建调用图**：`python3 scripts/build_call_graph.py --repo <repo>`
+   - 生成 `call-graph.json`；查询影响面：`--symbol 'PaperService#generate' --depth 2`。
+3. **选上下文**：`python3 scripts/select_context.py --repo <repo> --base <base> --head <head> --max-chars 120000 --findings <findings.json>`
+   - 只选 Controller/Service/配置/高风险变更文件，生成 `context-pack.json` 和可读的 `context-pack.md`，并附带调用方/被调方。
+4. **分批评审**：`python3 scripts/run_batches.py plan --context-pack <pack> --out <batches> --cache .hx-review-cache/ai-cache.json`
+   - 每个批次一个 JSON；把批次交给并行子任务，结果写入 `ai-results/batch-xxx.json`。
+   - `run_batches.py merge --batches <batches> --ai-dir <ai-results> --out ai-findings.json --cache ...` 合并、去重并更新缓存；未变更文件下次直接命中缓存。
+   - `run_batches.py mark --batches <batches> --batch batch-001 --status done` 标记断点。
+5. **看耗时**：`python3 scripts/profile_report.py <输出目录>...`
+   - 对照 `timing.json` 判断瓶颈在规则、收集还是渲染。
+
+AI 缓存按“文件内容哈希 + `AI_CACHE_VERSION`”失效；修改提示词后需要提升 `run_batches.py` 中的 `AI_CACHE_VERSION`（或删除缓存）。
 
 ### 3. 规则检查
 
@@ -90,10 +123,13 @@ python3 scripts/review.py \
 - 银行金额：`double`/`float` 金额、`BigDecimal` 比较、除法舍入、`setScale`、浮点构造、分元换算；
 - 银行账务：多写无事务、账务写缺少幂等、冲正未引用原流水、余额读改写、事务内调外部接口、事务吞异常、循环记账；
 - 微服务低误报：硬编码地址、分布式锁加锁与过期分离、全局路径放行、信任身份请求头、无界线程池、`@Async` 吞异常；
-- MyBatis/SQL：`${}` 注入、`SELECT *`、前导通配符、无列名 INSERT、无 WHERE 更新/删除；
-- 安全：硬编码密钥、弱哈希、随机数、敏感日志、信任所有证书、SQL 拼接、反序列化、跨域通配。
+- MyBatis/SQL：mapper XML 与 Java SQL 字符串中的 `${}` 注入、`SELECT *`、前导通配符、无列名 INSERT、无 WHERE 更新/删除；
+- 安全基础：硬编码密钥、弱哈希、随机数、敏感日志、信任所有证书、SQL 拼接、反序列化、跨域通配；
+- 银行安全（SEC-011~037，26 条）：XXE、Fastjson/XStream/SnakeYAML/Jackson 反序列化、SpEL/OGNL、命令执行、JWT 未验签、会话固定、上传路径穿越与校验缺失、解压炸弹、SSRF、弱加密/ECB、硬编码 IV、明文 HTTP、Actuator/Swagger/Redis/Nacos 配置、异常信息外泄、回调未验签、MQ 消费无幂等、定时任务可 HTTP 触发、批量赋值、缺少 `@Valid`、下载路径拼接。
 
-规则字段支持 `scope: method`、`method_name`、`return_type_pattern`、`param_type_pattern`、`variable_type_pattern`、`class_extends_pattern`、`class_implements_pattern`、`method_annotations_present`、`method_annotations_absent`、`multiline`、`dotall`、`min_occurrences`、`exclude_pattern`，用于方法级、类型级和跨行模式判断。
+规则字段支持 `scope: method`、`method_name`、`return_type_pattern`、`param_type_pattern`、`variable_type_pattern`、`class_extends_pattern`、`class_implements_pattern`、`method_annotations_present`、`method_annotations_absent`、`multiline`、`dotall`、`min_occurrences`、`exclude_pattern`、`path_pattern`、`exclude_path_pattern`、`near_scope`、`needs_context`、`full_scan`，用于方法级、类型级、路径级和跨行模式判断。
+
+全库模式默认跳过 `full_scan: false` 的规则（如依赖变更上下文的 `BA-001`），并且单个规则最多输出 20 条；`needs_context: true` 的线索在全库模式保留但标记为低置信度，diff 模式不输出。
 
 复杂模式示例：
 
@@ -128,7 +164,7 @@ python3 scripts/review.py \
 - `prompts/controller.md`：入口参数、校验、权限、幂等、异常、响应包装；
 - `prompts/service.md`：事务、并发、空指针、token、加解密、外部调用、日志脱敏；
 - `prompts/sql.md`：索引、查询条件、分页、N+1、锁、字段类型；
-- `prompts/cross-cutting.md`：安全、兼容性、配置、资源泄漏、可观测性。
+- `prompts/cross-cutting.md`：15 项安全必查（授权/认证/资金/敏感数据/文件/SSRF/并发/审计/协议/MQ/批处理/服务间/个人信息/手机银行/供应链）及调用链、三问、脱敏要求，外加兼容性、配置、资源、可观测性。
 
 每轮只给该层相关文件和检查清单，不给全仓库。模型输出 `ai-findings.json`，字段遵循 `schema/report.schema.json` 中的 `findings`。
 
@@ -147,8 +183,9 @@ python3 scripts/review.py \
 
 - 以“文件 + 行号 + 类别 + 问题”去重；
 - 同一问题同时被规则和 AI 命中时，保留证据更完整的一条；
-- 所有问题都保留在清单中；是否本次引入由 `git blame` 按行自动判定：行所属提交在 merge-base 及更早为历史遗留，在 merge-base..head 之间为本次引入；
+- 所有问题都保留在清单中；diff 模式是否本次引入由 `git blame` 按行判定：行所属提交在 merge-base 及更早为历史遗留，在 merge-base..head 之间为本次引入；全库模式全部按存量处理；
 - 无法定位引入提交时沿用评审结果中的标记，并在报告“说明”中提示；
+- diff 模式下，规则标记 `needs_context: true` 的线索（如 SSRF、SpEL、上传穿越、回调验签）因缺少调用链默认不输出，只在“说明”中给出隐藏数量；`scope=full` 时保留并标为低置信度；
 - 无法确认的内容进入 `uncovered`，不进入正式问题清单。
 
 ### 6. 输出

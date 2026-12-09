@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from common import iter_source_files, module_of
+from common import SKILL_VERSION, TEMPLATE_VERSION, iter_source_files, module_of
 
 
 def _line_of(text: str, pos: int) -> int:
@@ -81,7 +81,7 @@ def _search(
     patterns: list[re.Pattern[str]] = []
     for name in names:
         if kind == "api":
-            patterns.append(re.compile(re.escape(name.split(" ", 1)[-1])))
+            patterns.append(re.compile(r"[\"']" + re.escape(name.split(" ", 1)[-1]) + r"[\"']"))
         elif kind == "method":
             patterns.append(re.compile(r"\b" + re.escape(name) + r"\s*\("))
         elif kind == "table":
@@ -110,6 +110,14 @@ def _search(
                     continue
                 if kind in {"class", "method"} and 1 <= line <= len(lines):
                     if _is_definition_line(lines[line - 1], change["name"]):
+                        continue
+                stripped = lines[line - 1].strip() if 1 <= line <= len(lines) else ""
+                if stripped.startswith(("//", "*", "/*", "#")):
+                    continue
+                if kind == "api":
+                    if path.endswith(".sql"):
+                        continue
+                    if path != change["file"] and re.match(r"^@(?:Get|Post|Put|Delete|Patch|Request)Mapping\b", stripped):
                         continue
                 if (path, line) in seen:
                     continue
@@ -265,8 +273,20 @@ def _key_impacts(
     """优先展示关键变更对象的影响，避免被通用类名的引用淹没。"""
     order = {"P0": 0, "P1": 1, "P2": 2}
     key_names = {item["name"] for item in key_changes}
-    preferred = [item for item in impacts if item["object"] in key_names]
-    candidates = preferred or impacts
+    self_keys = {(item["file"], item["line"], item["name"]) for item in key_changes}
+    preferred = [
+        item for item in impacts
+        if item["object"] in key_names
+        and item["type"] != "测试/文档"
+        and (item["file"], item["line"], item["object"]) not in self_keys
+        and not item["impact"].endswith("：变更点")
+    ]
+    candidates = preferred or [
+        item for item in impacts
+        if item["type"] != "测试/文档"
+        and (item["file"], item["line"], item["object"]) not in self_keys
+        and not item["impact"].endswith("：变更点")
+    ]
     result: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     for item in sorted(
@@ -298,7 +318,7 @@ def _executive(
         conclusion = "未发现高优先级影响点，按基础回归验证即可。"
     top_changes = [f"{item['type']}：{item['name']}" for item in key_changes[:3]]
     top_impacts = [f"{item['priority']} {item['type']}：{item['object']}" for item in key_impacts[:3]]
-    actions = [f"覆盖 {item['object']} 相关正常/异常路径" for item in key_impacts[:3]]
+    actions = list(dict.fromkeys(f"覆盖 {item['object']} 相关正常/异常路径" for item in key_impacts))[:3]
     if not actions:
         actions = ["执行编译和受影响模块单测", "验证变更入口的正常和异常路径"]
     meta = report["meta"]
@@ -364,8 +384,8 @@ def analyze(
             **context.get("meta", {}),
             "generated_at": context.get("meta", {}).get("generated_at"),
             "project_name": context.get("meta", {}).get("project_name", ""),
-            "skill_version": "0.1.0",
-            "template_version": "0.1.0",
+            "skill_version": SKILL_VERSION,
+            "template_version": TEMPLATE_VERSION,
         },
         "summary": {
             "risk": risk,

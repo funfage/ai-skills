@@ -159,12 +159,12 @@ def _infer_role(class_name: str, text: str) -> str:
     low = class_name.lower()
     if re.search(r"@(RestController|Controller)\b", text) or "controller" in low:
         return "入口"
-    if any(key in low for key in ("dto", "request", "response", "req", "resp", "form", "param", "query")) or low.endswith("vo"):
-        return "报文"
-    if any(key in low for key in ("handler", "processor", "strategy", "command", "executor")):
-        return "处理器"
     if any(key in low for key in ("service", "manager", "facade", "biz", "orchestrat")):
         return "编排"
+    if any(key in low for key in ("handler", "processor", "strategy", "command", "executor")):
+        return "处理器"
+    if any(key in low for key in ("dto", "request", "response", "req", "resp", "form", "param", "query", "result")) or low.endswith("vo"):
+        return "报文"
     if any(key in low for key in ("mapper", "dao", "repository")):
         return "数据访问"
     if any(key in low for key in ("config", "properties", "setting")):
@@ -943,9 +943,15 @@ def _dimension_detail(
             assessment = "新流程引入模板方法，通用步骤集中在父类，需核对子类钩子是否覆盖旧逻辑"
         else:
             assessment = "两侧编排结构相近，重点核对处理步骤、异常分支和事务边界"
+        old_text = _fmt_names(old_orch)
+        new_text = _fmt_names(new_orch)
+        if old_patterns:
+            old_text = f"{old_text}（{_fmt_names(old_patterns, 3)}）"
+        if new_patterns:
+            new_text = f"{new_text}（{_fmt_names(new_patterns, 3)}）"
         return result(
-            f"{_fmt_names(old_orch)}（{_fmt_names(old_patterns, 3)}）",
-            f"{_fmt_names(new_orch)}（{_fmt_names(new_patterns, 3)}）",
+            old_text,
+            new_text,
             f"编排/处理器 {len(old_orch)}→{len(new_orch)}",
             assessment,
             _class_evidence(old, old_orch[0]) if old_orch else "",
@@ -1075,7 +1081,13 @@ def _dimension_detail(
         )
 
     if "复用" in name:
-        risk = [item for item in shared if item["kind"] in {"数据库表", "配置键", "跨流程依赖", "MQ 监听", "定时任务", "代理出口"}]
+        risk = [
+            item for item in shared
+            if item["kind"] in {
+                "数据库表", "配置键", "跨流程依赖", "MQ 监听", "定时任务", "代理出口",
+                "共享数据访问", "公共业务类", "公共组件",
+            }
+        ]
         benign = len(shared) - len(risk)
         if risk:
             assessment = f"共享依赖中 {len(risk)} 项需要重点核对，其余 {benign} 项为实体/工具等合理复用"
@@ -1136,8 +1148,8 @@ def _dimension_detail(
         old_patterns = _patterns(old_rel)
         new_patterns = _patterns(new_rel)
         if not old_patterns and not new_patterns:
-            assessment = "未从继承/实现关系识别到典型设计模式，需结合代码语义人工确认"
-        elif set(new_patterns) - set(old_patterns):
+            return None
+        if set(new_patterns) - set(old_patterns):
             assessment = f"新流程新增 {_fmt_names(sorted(set(new_patterns) - set(old_patterns)))}，结构上更利于扩展"
         elif set(old_patterns) - set(new_patterns):
             assessment = f"旧流程存在 {_fmt_names(sorted(set(old_patterns) - set(new_patterns)))}，新流程未见对应结构"
@@ -1287,13 +1299,32 @@ def _build_issues(
     key_diff: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
-    for item in risk_shared[:8]:
+    group_kinds = {"公共业务类", "共享数据访问", "公共组件"}
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for item in risk_shared:
+        if item["kind"] in group_kinds:
+            groups.setdefault(item["kind"], []).append(item)
+            continue
         issues.append({
             "level": item["risk"],
             "item": f"{item['kind']}：{item['name']}",
             "location": item.get("old_evidence") or item.get("new_evidence") or "-",
             "impact": item["impact"],
             "action": item["action"],
+            "needs_confirm": True,
+        })
+    for kind, items in groups.items():
+        names = [item["name"].rsplit(".", 1)[-1] for item in items]
+        label = "、".join(names[:3])
+        if len(names) > 3:
+            label += f" 等 {len(names)} 项"
+        first = items[0]
+        issues.append({
+            "level": first["risk"],
+            "item": f"{kind}：{label}",
+            "location": first.get("old_evidence") or first.get("new_evidence") or "-",
+            "impact": first["impact"],
+            "action": first["action"],
             "needs_confirm": True,
         })
     for item in key_diff:
@@ -1309,9 +1340,9 @@ def _build_issues(
         })
     old_only_added = 0
     for item in sorted(key_diff, key=lambda value: 0 if value["kind"] == "class" else 1):
-        if item["change"] != "仅旧有" or len(issues) >= 10 or old_only_added >= 2:
+        if item["change"] != "仅旧有" or len(issues) >= 10 or old_only_added >= 1:
             continue
-        if item["role"] not in {"入口", "编排", "处理器"}:
+        if item["kind"] != "class" or item["role"] not in {"入口", "编排", "处理器"}:
             continue
         issues.append({
             "level": "P2",
@@ -1346,7 +1377,7 @@ def _executive(
         coexistence = "可并存，仍需验证入口和报文兼容"
     top_diff = [f"{item['change']}：{item['name']}" for item in key_diff[:3]]
     top_risk = [f"{item['kind']}：{item['name']}" for item in risk_shared[:3]]
-    actions = [item["action"] for item in issues[:3]]
+    actions = list(dict.fromkeys(item["action"] for item in issues))[:3]
     return {
         "conclusion": conclusion,
         "coexistence": coexistence,
@@ -1490,14 +1521,25 @@ def _build_regression(
             ],
         })
     if any(item["risk"] == "P1" for item in risk_shared) or any(item["change"] == "取值不同" for item in key_diff):
-        p1_names = [item["name"] for item in risk_shared if item["risk"] == "P1"]
+        p1_items = [item for item in risk_shared if item["risk"] == "P1"]
+        p1_names = [item["name"] for item in p1_items]
         if not p1_names:
             p1_names = [item["name"] for item in key_diff if item["change"] == "取值不同"]
+        if any(item["kind"] == "跨流程依赖" for item in p1_items):
+            reason = "新流程直接引用旧流程类型，旧流程改造或下线会阻断新流程"
+            cases = [
+                "验证旧流程被引用类改造或下线后新流程仍可编译运行",
+                "为新流程补充不依赖旧流程类型的对照用例",
+                "验证一侧回滚不影响另一侧",
+            ]
+        else:
+            reason = "存在共用出口或同名取值差异"
+            cases = ["逐项核对共享出口的限流和超时", "核对同名配置取值", "验证一侧下线或回滚不影响另一侧"]
         regression.append({
             "priority": "P1",
             "scope": _fmt_names(p1_names[:5], 5),
-            "reason": "存在跨流程依赖、共用出口或同名取值差异",
-            "cases": ["逐项核对共享出口的限流和超时", "核对同名配置取值", "验证一侧下线或回滚不影响另一侧"],
+            "reason": reason,
+            "cases": cases,
         })
     regression.append({
         "priority": "P2",

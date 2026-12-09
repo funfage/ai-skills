@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
+import os
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -12,8 +13,8 @@ from typing import Any, Iterable
 
 import yaml
 
-SKILL_VERSION = "1.3.0"
-TEMPLATE_VERSION = "1.0.0"
+SKILL_VERSION = "1.6.0"
+TEMPLATE_VERSION = "1.1.0"
 SCHEMA_VERSION = "1.0"
 
 SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
@@ -35,6 +36,7 @@ DEFAULT_EXCLUDES = [
     "**/generated/**",
     "**/__pycache__/**",
     ".git/**",
+    ".hx-review-cache/**",
     "*.lock",
     "*.min.js",
     "*.class",
@@ -70,20 +72,69 @@ def now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
-def run_git(repo: Path, args: list[str], check: bool = True) -> str:
-    """在 repo 下执行 git，返回 stdout。"""
+def run_command(
+    cmd: list[str],
+    cwd: Path | None = None,
+    timeout: int = 60,
+    retries: int = 1,
+    check: bool = False,
+) -> dict[str, Any]:
+    """统一的命令执行：超时、重试、结构化结果，避免单次失败拖垮分析。"""
+    env = dict(os.environ)
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    env.setdefault("LC_ALL", "C")
+    env.setdefault("LANG", "C")
+    last_error = ""
+    attempts = 0
+    for attempt in range(retries + 1):
+        attempts = attempt + 1
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(cwd) if cwd else None,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                env=env,
+            )
+        except subprocess.TimeoutExpired:
+            last_error = f"命令超时（{timeout}s）"
+            continue
+        except OSError as exc:
+            last_error = f"命令无法执行：{exc}"
+            break
+        ok = proc.returncode == 0
+        result = {
+            "ok": ok,
+            "code": proc.returncode,
+            "stdout": (proc.stdout or "").strip(),
+            "stderr": (proc.stderr or "").strip(),
+            "attempts": attempts,
+            "error": "" if ok else ((proc.stderr or proc.stdout or "").strip() or last_error),
+        }
+        if check and not ok:
+            raise SkillError(f"{' '.join(cmd)} 失败：{result['error']}")
+        return result
+    result = {
+        "ok": False,
+        "code": -1,
+        "stdout": "",
+        "stderr": last_error,
+        "attempts": attempts,
+        "error": last_error,
+    }
+    if check:
+        raise SkillError(f"{' '.join(cmd)} 失败：{last_error}")
+    return result
+
+
+def run_git(repo: Path, args: list[str], check: bool = True, timeout: int = 120) -> str:
+    """在 repo 下执行 git，返回 stdout；超时或失败时给出结构化错误。"""
     cmd = ["git", "-C", str(repo), *args]
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    if check and proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
-        raise SkillError(f"git {' '.join(args)} 失败：{detail}")
-    return proc.stdout.strip()
+    result = run_command(cmd, timeout=timeout, retries=1, check=check)
+    return str(result.get("stdout") or "")
 
 
 def git_ok(repo: Path) -> bool:
@@ -223,6 +274,57 @@ def is_excluded(path: str, patterns: Iterable[str]) -> bool:
         if fnmatch.fnmatch(Path(p).name, pat):
             return True
     return False
+
+
+CLASS_DECL_RE = re.compile(r"\b(?:class|interface|enum|record)\s+[A-Za-z_$]\w*")
+SQL_TAG_RE = re.compile(r"(?i)<(select|insert|update|delete)\b")
+JAVA_SQL_ANN_RE = re.compile(r"(?i)@(Select|Insert|Update|Delete)\s*\(")
+
+
+def compute_code_stats(repo: Path, files: Iterable[dict[str, Any]]) -> dict[str, int]:
+    """统计扫描范围内的 Java 类、SQL、配置文件和代码行数。"""
+    stats = {
+        "files": 0,
+        "java_files": 0,
+        "classes": 0,
+        "sql_files": 0,
+        "sql_statements": 0,
+        "config_files": 0,
+        "lines": 0,
+    }
+    for item in files:
+        path = str(item.get("path") or "")
+        if not path:
+            continue
+        target = repo / path
+        try:
+            if not target.exists() or target.stat().st_size > 2 * 1024 * 1024:
+                continue
+            text = target.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        suffix = Path(path).suffix.lower()
+        stats["files"] += 1
+        stats["lines"] += len(text.splitlines())
+        if suffix == ".java":
+            stats["java_files"] += 1
+            stats["classes"] += len(CLASS_DECL_RE.findall(text))
+            stats["sql_statements"] += len(JAVA_SQL_ANN_RE.findall(text))
+        elif suffix == ".sql":
+            stats["sql_files"] += 1
+            stats["sql_statements"] += sum(
+                1
+                for line in text.splitlines()
+                if line.strip().endswith(";") and not line.strip().startswith("--")
+            )
+        elif suffix == ".xml" and (
+            "mapper" in path.lower() or "mybatis" in path.lower() or "<mapper" in text[:4000]
+        ):
+            stats["sql_files"] += 1
+            stats["sql_statements"] += len(SQL_TAG_RE.findall(text))
+        if suffix in {".yml", ".yaml", ".properties"}:
+            stats["config_files"] += 1
+    return stats
 
 
 def language_for(path: str) -> str:

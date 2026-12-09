@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from cache import FileCache
 from rule_engine import parse_java_methods, scan  # noqa: E402
 
 
@@ -552,8 +553,9 @@ class RuleEngineTest(unittest.TestCase):
                 ]
             }
             findings = scan(repo, context, ROOT / "rules")
-            sql001_lines = [f["line"] for f in findings if f["rule_id"] == "SQL-001"]
-            self.assertEqual(sql001_lines, [5])
+            sql_lines = [f["line"] for f in findings if f["rule_id"] == "SQL-009"]
+            self.assertEqual(sql_lines, [5])
+            self.assertEqual([f for f in findings if f["rule_id"] == "SQL-001"], [])
 
     def test_parser_supports_multiline_signature_and_types(self) -> None:
         lines = [
@@ -675,6 +677,204 @@ class RuleEngineTest(unittest.TestCase):
             }
             findings = scan(repo, context, rule_dir)
             self.assertEqual([f["line"] for f in findings], [3])
+
+    def test_loop_write_rule_requires_repository_call(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/LoopService.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class LoopService {",
+                        "  public void judge(java.util.List<String> cases) {",
+                        "    for (String c : cases) {",
+                        "      deleteQuietly(c);",
+                        "    }",
+                        "  }",
+                        "  public void saveAll(java.util.List<Item> items) {",
+                        "    for (Item item : items) {",
+                        "      itemRepository.save(item);",
+                        "    }",
+                        "  }",
+                        "  private void deleteQuietly(String c) {}",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/LoopService.java",
+                        "added_lines": list(range(1, 14)),
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules")
+            lines = [f["line"] for f in findings if f["rule_id"] == "JS-018"]
+            self.assertEqual(lines, [8])
+
+    def test_banking_security_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            base = repo / "src/main/java/com/example"
+            base.mkdir(parents=True)
+            (base / "XxeService.java").write_text(
+                "\n".join(
+                    [
+                        "public class XxeService {",
+                        "  public Object parse(String xml) throws Exception {",
+                        "    DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();",
+                        "    return factory.newDocumentBuilder().parse(new java.io.ByteArrayInputStream(xml.getBytes()));",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            (base / "JwtService.java").write_text(
+                "\n".join(
+                    [
+                        "public class JwtService {",
+                        "  public Object parse(String token) {",
+                        "    return Jwts.parser().parseClaimsJwt(token);",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            (base / "UploadService.java").write_text(
+                "\n".join(
+                    [
+                        "public class UploadService {",
+                        "  public void save(MultipartFile file, File dir) throws Exception {",
+                        "    String name = file.getOriginalFilename();",
+                        "    file.transferTo(new File(dir, name));",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            (base / "SsrfService.java").write_text(
+                "\n".join(
+                    [
+                        "public class SsrfService {",
+                        "  public String fetch(String url) {",
+                        "    return restTemplate.getForObject(url, String.class);",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            (repo / "application.yml").write_text(
+                "management.endpoints.web.exposure.include=*\n",
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {"path": "src/main/java/com/example/XxeService.java", "added_lines": list(range(1, 7))},
+                    {"path": "src/main/java/com/example/JwtService.java", "added_lines": list(range(1, 6))},
+                    {"path": "src/main/java/com/example/UploadService.java", "added_lines": list(range(1, 7))},
+                    {"path": "src/main/java/com/example/SsrfService.java", "added_lines": list(range(1, 6))},
+                    {"path": "application.yml", "added_lines": [1]},
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules")
+            by_rule = {f["rule_id"]: f for f in findings}
+            for expected in ("SEC-011", "SEC-017", "SEC-019", "SEC-022", "SEC-026"):
+                self.assertIn(expected, by_rule)
+            self.assertTrue(by_rule["SEC-019"]["needs_context"])
+            self.assertTrue(by_rule["SEC-022"]["needs_context"])
+            self.assertFalse(by_rule["SEC-011"]["needs_context"])
+
+    def test_sql_injection_rule_flags_mapper_and_skips_safe_fragments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            mapper = repo / "src/main/resources/mapper/UserMapper.xml"
+            mapper.parent.mkdir(parents=True)
+            mapper.write_text(
+                "\n".join(
+                    [
+                        "<mapper namespace=\"UserMapper\">",
+                        "  <select id=\"find\">select * from t where id = ${id}</select>",
+                        "  <select id=\"page\">select * from t ${ew.customSqlSegment}</select>",
+                        "</mapper>",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/resources/mapper/UserMapper.xml",
+                        "added_lines": [1, 2, 3, 4],
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules")
+            sql001 = [f for f in findings if f["rule_id"] == "SQL-001"]
+            self.assertEqual([f["line"] for f in sql001], [2])
+
+    def test_sql_injection_rule_skips_pom_placeholders(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "pom.xml").write_text(
+                "<project><version>${project.version}</version></project>\n",
+                encoding="utf-8",
+            )
+            context = {"files": [{"path": "pom.xml", "added_lines": [1]}]}
+            findings = scan(repo, context, ROOT / "rules")
+            self.assertNotIn("SQL-001", {f["rule_id"] for f in findings})
+
+    def test_full_scope_uses_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/Demo.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "public class Demo {\n  public void run() {\n    e.printStackTrace();\n  }\n}\n",
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {"path": "src/main/java/com/example/Demo.java", "added_lines": []}
+                ]
+            }
+            cache = FileCache(repo)
+            first = scan(
+                repo, context, ROOT / "rules", scope="full", cache=cache, rules_hash="v1"
+            )
+            second = scan(
+                repo, context, ROOT / "rules", scope="full", cache=cache, rules_hash="v1"
+            )
+            self.assertTrue(first)
+            self.assertEqual(
+                [(item["rule_id"], item["line"]) for item in first],
+                [(item["rule_id"], item["line"]) for item in second],
+            )
+
+    def test_full_scope_scans_all_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/Demo.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "public class Demo {\n  public void run() {\n    e.printStackTrace();\n  }\n}\n",
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {"path": "src/main/java/com/example/Demo.java", "added_lines": []}
+                ]
+            }
+            self.assertEqual(scan(repo, context, ROOT / "rules"), [])
+            findings = scan(repo, context, ROOT / "rules", scope="full")
+            self.assertIn("JS-001", {f["rule_id"] for f in findings})
+            self.assertTrue(all(not f["introduced_by_change"] for f in findings))
 
     def test_type_and_hierarchy_patterns(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

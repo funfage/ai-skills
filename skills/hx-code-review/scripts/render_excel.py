@@ -125,13 +125,18 @@ def _overview(ws, report: dict, style: dict) -> None:
     ws.column_dimensions["C"].width = 20
     ws.column_dimensions["D"].width = 48
 
+    stats = report.get("stats") or {}
     rows = [
         ("项目", meta.get("project", "")),
         ("仓库", meta.get("repo", "")),
-        ("对比范围", f"{meta.get('base_ref', '')} ... {meta.get('head_ref', '')}"),
+        ("扫描范围", f"{meta.get('base_ref', '')} ... {meta.get('head_ref', '')}"),
         ("merge-base", meta.get("merge_base", "")),
         ("提交数", meta.get("commits", 0)),
-        ("变更文件", meta.get("changed_files", 0)),
+        ("扫描文件" if meta.get("review_mode") == "full" else "变更文件", meta.get("changed_files", 0)),
+        ("Java 文件 / 类", f"{stats.get('java_files', 0)} / {stats.get('classes', 0)}"),
+        ("SQL 文件 / 语句", f"{stats.get('sql_files', 0)} / {stats.get('sql_statements', 0)}"),
+        ("配置文件", stats.get("config_files", 0)),
+        ("代码行数", stats.get("lines", 0)),
         ("生成时间", meta.get("generated_at", "")),
         ("skill 版本", meta.get("skill_version", "")),
         ("模板版本", meta.get("template_version", "")),

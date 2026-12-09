@@ -19,9 +19,15 @@ from common import (
 )
 
 
-def preflight(repo: Path, base_ref: str | None = None, head_ref: str = "HEAD") -> dict:
+def preflight(
+    repo: Path,
+    base_ref: str | None = None,
+    head_ref: str = "HEAD",
+    scope: str = "diff",
+) -> dict:
     errors: list[str] = []
     warnings: list[str] = []
+    full_scan = str(scope).lower() == "full"
 
     repo = repo.expanduser().resolve()
     if not repo.exists():
@@ -30,29 +36,33 @@ def preflight(repo: Path, base_ref: str | None = None, head_ref: str = "HEAD") -
     if not git_ok(repo):
         raise SkillError(f"不是 git 仓库：{repo}")
 
-    base = base_ref or detect_default_base(repo)
-    if not base:
-        errors.append("无法识别默认基线分支，请显式指定 --base")
-        base = "origin/master"
+    base = ""
+    if not full_scan:
+        base = base_ref or detect_default_base(repo)
+        if not base:
+            errors.append("无法识别默认基线分支，请显式指定 --base")
+            base = "origin/master"
 
     base_commit = ""
     head_commit = ""
     common = ""
-    try:
-        base_commit = resolve_commit(repo, base)
-    except SkillError as exc:
-        errors.append(str(exc))
+    if not full_scan:
+        try:
+            base_commit = resolve_commit(repo, base)
+        except SkillError as exc:
+            errors.append(str(exc))
 
     try:
         head_commit = resolve_commit(repo, head_ref)
     except SkillError as exc:
         errors.append(str(exc))
 
-    if base_commit and head_commit:
+    if base_commit and head_commit and not full_scan:
         try:
             common = merge_base(repo, base, head_ref)
         except SkillError as exc:
-            errors.append(str(exc))
+            common = base
+            warnings.append(f"merge-base 计算失败，降级为 {base}..{head_ref} 比较：{exc}")
 
     if is_shallow(repo):
         warnings.append("当前是浅克隆，merge-base 和提交历史可能不完整；建议 git fetch --unshallow")
