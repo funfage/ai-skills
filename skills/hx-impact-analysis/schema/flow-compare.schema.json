@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "hx-impact-analysis flow-compare report",
   "type": "object",
-  "required": ["schema_version", "mode", "meta", "flows", "summary", "diff", "shared_dependencies", "dimensions", "graphs", "type_relations", "regression", "uncovered"],
+  "required": ["schema_version", "mode", "meta", "flows", "summary", "executive", "key_differences", "diff", "shared_dependencies", "dimensions", "issues", "graphs", "type_relations", "regression", "uncovered"],
   "properties": {
     "schema_version": {"type": "string"},
     "mode": {"const": "flow-compare"},
@@ -42,7 +42,13 @@
         "only_new": {"type": "integer"},
         "changed": {"type": "integer"},
         "shared": {"type": "integer"},
-        "dimensions": {"type": "integer"}
+        "shared_risk": {"type": "integer"},
+        "shared_benign": {"type": "integer"},
+        "benign_shared": {"type": "object"},
+        "dimensions": {"type": "integer"},
+        "skipped_dimensions": {"type": "array", "items": {"type": "string"}},
+        "issues": {"type": "integer"},
+        "key_differences": {"type": "integer"}
       }
     },
     "diff": {
@@ -75,14 +81,16 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["kind", "name", "risk", "note"],
+        "required": ["kind", "name", "risk", "note", "impact", "action"],
         "properties": {
           "kind": {"type": "string"},
           "name": {"type": "string"},
           "risk": {"enum": ["P0", "P1", "P2"]},
           "old_evidence": {"type": "string"},
           "new_evidence": {"type": "string"},
-          "note": {"type": "string"}
+          "note": {"type": "string"},
+          "impact": {"type": "string"},
+          "action": {"type": "string"}
         }
       }
     },
@@ -90,27 +98,24 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["name", "old", "new", "only_old", "only_new", "common", "summary", "conclusion", "needs_confirm"],
+        "required": ["name", "old", "new", "difference", "assessment", "needs_confirm"],
         "properties": {
           "name": {"type": "string"},
-          "old": {"type": "array", "items": {"type": "string"}},
-          "new": {"type": "array", "items": {"type": "string"}},
-          "only_old": {"type": "array", "items": {"type": "string"}},
-          "only_new": {"type": "array", "items": {"type": "string"}},
-          "common": {"type": "array", "items": {"type": "string"}},
-          "summary": {"type": "string"},
-          "conclusion": {"type": "string"},
+          "old": {"type": "string"},
+          "new": {"type": "string"},
+          "difference": {"type": "string"},
+          "assessment": {"type": "string"},
+          "evidence": {"type": "string"},
           "needs_confirm": {"type": "boolean"}
         }
       }
     },
     "graphs": {
       "type": "object",
-      "required": ["old", "new", "shared"],
+      "required": ["old", "new"],
       "properties": {
         "old": {"$ref": "#/$defs/graph"},
-        "new": {"$ref": "#/$defs/graph"},
-        "shared": {"$ref": "#/$defs/graph"}
+        "new": {"$ref": "#/$defs/graph"}
       }
     },
     "type_relations": {
@@ -154,7 +159,8 @@
         "title": {"type": "string"},
         "mermaid": {"type": "string"},
         "nodes": {"type": "integer"},
-        "edges": {"type": "integer"}
+        "edges": {"type": "integer"},
+        "omitted": {"type": "integer"}
       }
     },
     "flow": {

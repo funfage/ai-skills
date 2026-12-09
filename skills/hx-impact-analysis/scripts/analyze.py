@@ -36,6 +36,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--out", default="impact-output", help="输出目录")
     parser.add_argument("--project", default="", help="报告项目名")
     parser.add_argument("--max-refs", type=int, default=30, help="每个符号最多保留引用数")
+    parser.add_argument("--detail", choices=["concise", "full"], default="concise", help="报告详细程度，默认精简")
     parser.add_argument("--formats", default="md,xlsx,html", help="输出格式，逗号分隔")
     return parser.parse_args()
 
@@ -69,6 +70,7 @@ def run_flow_compare(args: argparse.Namespace, repo: Path, out_dir: Path) -> int
             flow_config,
             project_name=args.project,
             flow_file=str(flow_path),
+            detail=args.detail,
         )
     except PreflightError as exc:
         print(f"预检失败：{exc}", file=sys.stderr)
@@ -114,6 +116,7 @@ def run_flow_compare(args: argparse.Namespace, repo: Path, out_dir: Path) -> int
         "template_version": TEMPLATE_VERSION,
         "project_name": report["meta"]["project_name"],
         "flow_file": str(flow_path),
+        "detail": args.detail,
         "head_ref": report["meta"]["head_ref"],
         "head_sha": report["meta"]["head_sha"],
         "summary": report["summary"],
@@ -127,9 +130,9 @@ def run_flow_compare(args: argparse.Namespace, repo: Path, out_dir: Path) -> int
         "mode": "flow-compare",
         "out_dir": str(out_dir),
         "risk": summary["risk"],
-        "only_old": summary["only_old"],
-        "only_new": summary["only_new"],
-        "shared": summary["shared"],
+        "key_differences": summary["key_differences"],
+        "shared_risk": summary["shared_risk"],
+        "issues": summary["issues"],
         "outputs": outputs,
     }, ensure_ascii=False))
     return 0
@@ -159,7 +162,7 @@ def main() -> int:
     write_text(out_dir / "diff.patch", context.get("diff", ""))
 
     changes = extract_changes(context)
-    report = analyze(context, changes, repo, max_refs=args.max_refs)
+    report = analyze(context, changes, repo, max_refs=args.max_refs, detail=args.detail)
     report["meta"]["project_name"] = info["project_name"]
     report["meta"].update({
         "skill_version": SKILL_VERSION,

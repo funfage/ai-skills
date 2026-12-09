@@ -90,6 +90,43 @@ DIMENSION_KEYWORDS = {
     "扩展": ("handler", "factory", "strategy", "processor", "extension"),
 }
 
+# 共享依赖只保留真正可能产生并存风险的部分，实体/DTO/工具类等合理复用只计数不展开。
+SHARED_KIND_LIMITS = {
+    "数据库表": 6,
+    "配置键": 6,
+    "跨流程依赖": 6,
+    "MQ 监听": 4,
+    "定时任务": 3,
+    "代理出口": 5,
+    "工具/公共类": 4,
+}
+BEHAVIORAL_CLASS_RE = re.compile(
+    r"(service|manager|handler|factory|client|token|crypt|process|controller|facade|repository|mapper|dao)",
+    re.I,
+)
+BENIGN_CLASS_RE = re.compile(
+    r"(dto|vo|request|response|req|resp|entity|model|constant|enum|util|helper|exception|error|annotation)",
+    re.I,
+)
+SHARED_IMPACT = {
+    "数据库表": "并存期间两侧可能同时写入，需确认唯一键、状态字段和清理策略",
+    "配置键": "同一配置键被两侧读取，取值或语义变化会同时影响新旧流程",
+    "跨流程依赖": "一侧直接引用另一侧类，对侧下线或重构会阻断调用",
+    "MQ 监听": "并存期间可能重复消费同一消息",
+    "定时任务": "并存期间可能重复执行同一任务",
+    "代理出口": "共用出口，限流、超时和熔断可能互相影响",
+    "工具/公共类": "行为型公共类被两侧共用，修改会同时影响新旧流程",
+}
+SHARED_ACTION = {
+    "数据库表": "核对表结构、唯一键和写入隔离，补充新旧入口并行写入用例",
+    "配置键": "核对两侧读取的配置含义和取值，必要时拆分配置键",
+    "跨流程依赖": "解除跨流程引用，或明确旧流程下线顺序和兼容期",
+    "MQ 监听": "确认消费组、幂等键和重复消费处理",
+    "定时任务": "确认任务互斥或分片策略，避免重复执行",
+    "代理出口": "确认限流、超时和熔断阈值是否按入口隔离",
+    "工具/公共类": "确认该类变更的兼容性，或下沉为稳定基础组件",
+}
+
 
 def _sym(
     kind: str,
@@ -771,47 +808,660 @@ def _dimension_summary(old_items: list[str], new_items: list[str]) -> str:
     return f"两侧均有实现（旧 {len(old_items)}、新 {len(new_items)}），需核对语义是否等价"
 
 
+def _fmt_names(names: list[str], limit: int = 4) -> str:
+    unique = list(dict.fromkeys(name for name in names if name))
+    if not unique:
+        return "-"
+    text = "、".join(unique[:limit])
+    if len(unique) > limit:
+        text += f" 等 {len(unique)} 个"
+    return text
+
+
+def _classes_by_role(profile: dict[str, Any], roles: set[str]) -> list[str]:
+    return [item["class"] for item in profile["files"] if item.get("role") in roles]
+
+
+def _class_evidence(profile: dict[str, Any], name: str) -> str:
+    for item in profile["files"]:
+        if item["class"] == name:
+            return item["path"]
+    return ""
+
+
+def _find_names(
+    profile: dict[str, Any],
+    pattern: re.Pattern[str],
+    kinds: set[str] | None = None,
+) -> list[str]:
+    result: list[str] = []
+    for item in profile["symbols"]:
+        if kinds and item["kind"] not in kinds:
+            continue
+        haystack = f"{item['name']} {item.get('detail', '')}"
+        if pattern.search(haystack):
+            result.append(item["name"])
+    return result
+
+
+def _patterns(relations: dict[str, Any]) -> list[str]:
+    types = relations.get("types") or []
+    implementations = relations.get("implementations") or {}
+    names = {item.get("class") for item in types}
+    patterns: list[str] = []
+    abstract_parents = {
+        parent
+        for item in types
+        for parent in item.get("extends", [])
+        if parent in names
+    }
+    if any(item.get("abstract") for item in types) and abstract_parents:
+        patterns.append("模板方法")
+    if any(len(implementations.get(name, [])) >= 2 for name in implementations):
+        patterns.append("策略")
+    if any(re.search(r"factory", str(name), re.I) for name in names):
+        patterns.append("工厂")
+    if any(re.search(r"builder", str(name), re.I) for name in names):
+        patterns.append("建造者")
+    if any(re.search(r"(adapter|proxy)", str(name), re.I) for name in names):
+        patterns.append("适配器/代理")
+    return list(dict.fromkeys(patterns))
+
+
+def _dimension_detail(
+    name: str,
+    old: dict[str, Any],
+    new: dict[str, Any],
+    old_rel: dict[str, Any],
+    new_rel: dict[str, Any],
+    shared: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """按维度生成可读结论；没有结构证据时返回 None，避免输出空话。"""
+
+    def result(old_text: str, new_text: str, difference: str, assessment: str, evidence: str = "") -> dict[str, Any]:
+        return {
+            "old": old_text,
+            "new": new_text,
+            "difference": difference,
+            "assessment": assessment,
+            "evidence": evidence,
+            "needs_confirm": True,
+        }
+
+    if "入口" in name:
+        old_entries = _classes_by_role(old, {"入口"})
+        new_entries = _classes_by_role(new, {"入口"})
+        old_routes = [item["name"] for item in old["symbols"] if item["kind"] == "api"]
+        new_routes = [item["name"] for item in new["symbols"] if item["kind"] == "api"]
+        if not (old_entries or old_routes) and not (new_entries or new_routes):
+            return None
+        difference = f"入口类 {len(old_entries)}→{len(new_entries)}，路由 {len(old_routes)}→{len(new_routes)}"
+        if len(new_entries) < len(old_entries):
+            assessment = "新流程入口收敛，统一入口可以降低重复接入成本，但需核对路径和鉴权兼容"
+        elif len(old_entries) == len(new_entries) and len(old_routes) != len(new_routes):
+            assessment = "入口类数量一致，但路由数量变化，重点核对路径、请求方法和报文兼容"
+        elif len(old_entries) == len(new_entries):
+            assessment = "入口数量和路由数量一致，重点核对 URL、请求方法和报文兼容"
+        else:
+            assessment = "新流程入口拆分更细，需确认路由分发规则"
+        return result(
+            f"{_fmt_names(old_entries)}；{_fmt_names(old_routes)}",
+            f"{_fmt_names(new_entries)}；{_fmt_names(new_routes)}",
+            difference,
+            assessment,
+            _class_evidence(old, old_entries[0]) if old_entries else "",
+        )
+
+    if "报文" in name:
+        old_msgs = _classes_by_role(old, {"报文"})
+        new_msgs = _classes_by_role(new, {"报文"})
+        if not old_msgs and not new_msgs:
+            return None
+        common = set(old_msgs) & set(new_msgs)
+        if common:
+            assessment = f"两侧共用 {_fmt_names(sorted(common))}，需核对字段、必填校验和序列化方式未漂移"
+        else:
+            assessment = "报文模型已更换，需逐字段核对映射关系，重点看必填项和扩展字段"
+        return result(
+            _fmt_names(old_msgs),
+            _fmt_names(new_msgs),
+            f"旧 {len(old_msgs)} 个报文类，新 {len(new_msgs)} 个",
+            assessment,
+            _class_evidence(old, old_msgs[0]) if old_msgs else "",
+        )
+
+    if "处理流程" in name:
+        old_orch = _classes_by_role(old, {"编排", "处理器"})
+        new_orch = _classes_by_role(new, {"编排", "处理器"})
+        if not old_orch and not new_orch:
+            return None
+        old_patterns = _patterns(old_rel)
+        new_patterns = _patterns(new_rel)
+        if "策略" in new_patterns and "策略" not in old_patterns:
+            assessment = "新流程把差异逻辑抽到策略/处理器，编排与具体实现分离，扩展性通常更好"
+        elif "模板方法" in new_patterns and "模板方法" not in old_patterns:
+            assessment = "新流程引入模板方法，通用步骤集中在父类，需核对子类钩子是否覆盖旧逻辑"
+        else:
+            assessment = "两侧编排结构相近，重点核对处理步骤、异常分支和事务边界"
+        return result(
+            f"{_fmt_names(old_orch)}（{_fmt_names(old_patterns, 3)}）",
+            f"{_fmt_names(new_orch)}（{_fmt_names(new_patterns, 3)}）",
+            f"编排/处理器 {len(old_orch)}→{len(new_orch)}",
+            assessment,
+            _class_evidence(old, old_orch[0]) if old_orch else "",
+        )
+
+    if "代理出口" in name or "出口" in name:
+        old_http = [item["name"] for item in old["symbols"] if item["kind"] == "http"]
+        new_http = [item["name"] for item in new["symbols"] if item["kind"] == "http"]
+        if not old_http and not new_http:
+            return None
+        common = set(old_http) & set(new_http)
+        if common:
+            assessment = f"存在共用出口 {_fmt_names(sorted(common), 3)}，需确认限流、超时和熔断是否按入口隔离"
+        elif len(new_http) > len(old_http):
+            assessment = "新流程出口类型或数量增加，需核对代理选择和故障切换"
+        else:
+            assessment = "出口集合不同，需核对地址、协议和超时配置"
+        return result(
+            _fmt_names(old_http),
+            _fmt_names(new_http),
+            f"出口 {len(old_http)}→{len(new_http)}",
+            assessment,
+        )
+
+    if "交易码" in name:
+        pattern = re.compile(r"(trans|trade|bizcode|交易码)", re.I)
+        old_codes = _find_names(old, pattern, {"config", "constant"})
+        new_codes = _find_names(new, pattern, {"config", "constant"})
+        if not old_codes and not new_codes:
+            return None
+        changed = [
+            item for item in compare_symbols(old["symbols"], new["symbols"])["changed"]
+            if item["kind"] in {"config", "constant"} and item["old_value"] != item["new_value"]
+        ]
+        if changed:
+            assessment = "同名交易码/配置取值不同，需确认是否为预期映射变更，并同步回归新旧入口"
+        else:
+            assessment = "交易码项数量和承载方式不同，需核对映射完整性，避免新流程漏配交易"
+        return result(
+            _fmt_names(old_codes),
+            _fmt_names(new_codes),
+            f"交易码相关配置/常量 {len(old_codes)}→{len(new_codes)}",
+            assessment,
+        )
+
+    if "token" in name.lower():
+        pattern = re.compile(r"token", re.I)
+        old_tokens = _find_names(old, pattern, {"class"})
+        new_tokens = _find_names(new, pattern, {"class"})
+        if not old_tokens and not new_tokens:
+            return None
+        assessment = "两侧都有 token 管理，需确认缓存 key、刷新策略和失效时间不会互相覆盖"
+        if len(new_tokens) > len(old_tokens):
+            assessment = "新流程 token 管理拆分更细，需确认定时刷新和并发刷新不会产生重复 token"
+        return result(
+            _fmt_names(old_tokens),
+            _fmt_names(new_tokens),
+            f"token 管理类 {len(old_tokens)}→{len(new_tokens)}",
+            assessment,
+            _class_evidence(old, old_tokens[0]) if old_tokens else "",
+        )
+
+    if "加解密" in name or "加密" in name:
+        pattern = re.compile(r"(crypt|encrypt|decrypt|cipher|sm2|sm4|rsa|aes)", re.I)
+        old_crypt = _find_names(old, pattern, {"class"})
+        new_crypt = _find_names(new, pattern, {"class"})
+        if not old_crypt and not new_crypt:
+            return None
+        assessment = "加解密实现发生变化时，必须用真实报文做新旧互通验证，避免只验证单侧"
+        if set(old_crypt) & set(new_crypt):
+            assessment = "存在共用加解密工具类，修改会同时影响两侧，需重点回归"
+        return result(
+            _fmt_names(old_crypt),
+            _fmt_names(new_crypt),
+            f"加解密类 {len(old_crypt)}→{len(new_crypt)}",
+            assessment,
+            _class_evidence(old, old_crypt[0]) if old_crypt else "",
+        )
+
+    if "异常" in name:
+        pattern = re.compile(r"(exception|errorhandler|errorcodes)", re.I)
+        old_exc = _find_names(old, pattern, {"class"})
+        new_exc = _find_names(new, pattern, {"class"})
+        if not old_exc and not new_exc:
+            return None
+        assessment = "异常处理入口不同，需核对错误码、错误信息和返回报文在两侧是否一致"
+        if len(new_exc) > len(old_exc):
+            assessment = "新流程增加统一异常处理类，需核对旧流程分散组装的错误码是否全部覆盖"
+        return result(
+            _fmt_names(old_exc),
+            _fmt_names(new_exc),
+            f"异常处理类 {len(old_exc)}→{len(new_exc)}",
+            assessment,
+        )
+
+    if "脱敏" in name:
+        pattern = re.compile(r"(mask|desensit)", re.I)
+        old_mask = _find_names(old, pattern)
+        new_mask = _find_names(new, pattern)
+        if not old_mask and not new_mask:
+            return None
+        assessment = "脱敏字段配置方式不同时，需逐字段核对卡号、证件号、手机号和报文敏感域"
+        if len(new_mask) > len(old_mask):
+            assessment = "新流程脱敏入口更多，需确认每个三方 Handler 都配置了脱敏字段"
+        return result(
+            _fmt_names(old_mask),
+            _fmt_names(new_mask),
+            f"脱敏相关符号 {len(old_mask)}→{len(new_mask)}",
+            assessment,
+        )
+
+    if "流水" in name:
+        pattern = re.compile(r"(serial|journal|jnl|external_data_task|流水)", re.I)
+        old_jnl = _find_names(old, pattern, {"class", "table"})
+        new_jnl = _find_names(new, pattern, {"class", "table"})
+        if not old_jnl and not new_jnl:
+            return None
+        common = set(old_jnl) & set(new_jnl)
+        assessment = "流水登记时机和字段不同，需核对 requestId、状态更新和失败补偿"
+        if common:
+            assessment = f"存在共用流水对象 {_fmt_names(sorted(common), 3)}，需确认字段写入互不覆盖"
+        return result(
+            _fmt_names(old_jnl),
+            _fmt_names(new_jnl),
+            f"流水相关类/表 {len(old_jnl)}→{len(new_jnl)}",
+            assessment,
+        )
+
+    if "复用" in name:
+        risk = [item for item in shared if item["kind"] in {"数据库表", "配置键", "跨流程依赖", "MQ 监听", "定时任务", "代理出口"}]
+        benign = len(shared) - len(risk)
+        if risk:
+            assessment = f"共享依赖中 {len(risk)} 项需要重点核对，其余 {benign} 项为实体/工具等合理复用"
+        else:
+            assessment = "共享依赖以实体、工具和公共协议类为主，属于合理复用，未发现强耦合"
+        return result(
+            f"{len(shared)} 项共享",
+            f"{len(risk)} 项风险依赖",
+            f"共享 {len(shared)} 项（风险 {len(risk)} / 合理 {benign}）",
+            assessment,
+            risk[0]["old_evidence"] if risk else "",
+        )
+
+    if "扩展" in name:
+        pattern = re.compile(r"(handler|factory|strategy|processor|extension)", re.I)
+        old_ext = _find_names(old, pattern, {"class"})
+        new_ext = _find_names(new, pattern, {"class"})
+        old_cfg = len([item for item in old["symbols"] if item["kind"] == "config"])
+        new_cfg = len([item for item in new["symbols"] if item["kind"] == "config"])
+        if not old_ext and not new_ext and old_cfg == 0 and new_cfg == 0:
+            return None
+        if len(new_ext) > len(old_ext):
+            assessment = "新流程扩展点更多，新增三方或交易更可能通过实现接口或改配置完成"
+        elif len(new_ext) < len(old_ext):
+            assessment = "旧流程扩展点更多，新流程可能把差异收敛到更少的入口，需核对是否遗漏扩展场景"
+        else:
+            assessment = "两侧扩展点数量相近，需核对新增一个三方/交易的实际改动范围"
+        return result(
+            f"{_fmt_names(old_ext)}；配置 {old_cfg} 项",
+            f"{_fmt_names(new_ext)}；配置 {new_cfg} 项",
+            f"扩展类 {len(old_ext)}→{len(new_ext)}，配置 {old_cfg}→{new_cfg}",
+            assessment,
+            _class_evidence(old, old_ext[0]) if old_ext else "",
+        )
+
+    if "可维护" in name:
+        def stats(profile: dict[str, Any]) -> tuple[int, int, int]:
+            classes = len(profile["files"])
+            methods = len([item for item in profile["symbols"] if item["kind"] == "method"])
+            configs = len([item for item in profile["symbols"] if item["kind"] == "config"])
+            return classes, methods, configs
+
+        old_stats = stats(old)
+        new_stats = stats(new)
+        if not any(old_stats) and not any(new_stats):
+            return None
+        assessment = "两侧规模相近，需结合类职责和变更频率判断维护成本"
+        if new_stats[0] <= old_stats[0] and new_stats[2] >= old_stats[2]:
+            assessment = "新流程类数量更少、配置项更多，结构上更集中，但需防止配置复杂度转移"
+        return result(
+            f"{old_stats[0]} 类 / {old_stats[1]} 方法 / {old_stats[2]} 配置",
+            f"{new_stats[0]} 类 / {new_stats[1]} 方法 / {new_stats[2]} 配置",
+            f"类 {old_stats[0]}→{new_stats[0]}，方法 {old_stats[1]}→{new_stats[1]}，配置 {old_stats[2]}→{new_stats[2]}",
+            assessment,
+        )
+
+    if "设计模式" in name:
+        old_patterns = _patterns(old_rel)
+        new_patterns = _patterns(new_rel)
+        if not old_patterns and not new_patterns:
+            assessment = "未从继承/实现关系识别到典型设计模式，需结合代码语义人工确认"
+        elif set(new_patterns) - set(old_patterns):
+            assessment = f"新流程新增 {_fmt_names(sorted(set(new_patterns) - set(old_patterns)))}，结构上更利于扩展"
+        elif set(old_patterns) - set(new_patterns):
+            assessment = f"旧流程存在 {_fmt_names(sorted(set(old_patterns) - set(new_patterns)))}，新流程未见对应结构"
+        else:
+            assessment = "两侧识别到的设计模式相同，需核对具体实现是否等价"
+        return result(
+            _fmt_names(old_patterns),
+            _fmt_names(new_patterns),
+            f"模式 {len(old_patterns)}→{len(new_patterns)}",
+            assessment,
+            _class_evidence(old, old["files"][0]["class"]) if old["files"] else "",
+        )
+
+    return None
+
+
 def evaluate_dimensions(
     dimensions: list[str],
     old: dict[str, Any],
     new: dict[str, Any],
     shared: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
+    type_relations: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
     results: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    relations = type_relations or {}
     for dimension in dimensions:
         name = str(dimension).strip()
         if not name:
             continue
-        if "复用" in name:
-            names = _names([{"name": item["name"]} for item in shared])
-            results.append({
-                "name": name,
-                "old": names,
-                "new": names,
-                "only_old": [],
-                "only_new": [],
-                "common": names,
-                "summary": f"新旧流程共用 {len(shared)} 个表/配置/出口/公共类依赖",
-                "conclusion": "共享依赖越多，并存改造与回滚风险越高",
-                "needs_confirm": True,
-            })
+        detail = _dimension_detail(
+            name,
+            old,
+            new,
+            relations.get("old", {}),
+            relations.get("new", {}),
+            shared,
+        )
+        if not detail:
+            skipped.append(name)
             continue
-        old_items = _dimension_symbols(name, old["symbols"])
-        new_items = _dimension_symbols(name, new["symbols"])
-        old_names = _names(old_items)
-        new_names = _names(new_items)
-        results.append({
-            "name": name,
-            "old": old_names,
-            "new": new_names,
-            "only_old": [item for item in old_names if item not in new_names],
-            "only_new": [item for item in new_names if item not in old_names],
-            "common": [item for item in old_names if item in new_names],
-            "summary": _dimension_summary(old_names, new_names),
-            "conclusion": "结构差异已列出，业务语义是否等价需结合 prompts/flow-compare.md 判断",
+        results.append({"name": name, **detail})
+    return results, skipped
+
+
+KEY_DIFF_KINDS = {"class", "api", "config", "http", "table", "mq", "job"}
+KEY_DIFF_ROLES = {"入口", "编排", "处理器", "配置", "代理出口", "数据", "流水", "设计模式"}
+
+
+def _key_diff_items(diff: dict[str, Any], limit: int = 8) -> list[dict[str, Any]]:
+    """只保留类、接口、配置、出口、表等关键差异，方法/常量/工具类不铺开。"""
+    items: list[dict[str, Any]] = []
+    for change, symbols in (("仅旧有", diff["only_old"]), ("仅新有", diff["only_new"])):
+        side_count = 0
+        for symbol in symbols:
+            if side_count >= 4 or len(items) >= limit:
+                break
+            if symbol["kind"] not in KEY_DIFF_KINDS:
+                continue
+            if symbol.get("role") not in KEY_DIFF_ROLES:
+                continue
+            if change == "仅旧有":
+                impact = "旧流程仍有实现，新流程未识别到对应类；下线旧流程前需确认调用方和别名映射"
+                location_old, location_new = f"{symbol['file']}:{symbol['line']}", "-"
+            else:
+                impact = "新流程新增实现，旧流程无对应类；属于新增能力或架构调整，需核对是否覆盖旧场景"
+                location_old, location_new = "-", f"{symbol['file']}:{symbol['line']}"
+            items.append({
+                "change": change,
+                "kind": symbol["kind"],
+                "name": symbol["name"],
+                "role": symbol.get("role", ""),
+                "old": location_old,
+                "new": location_new,
+                "impact": impact,
+            })
+            side_count += 1
+    changed_count = 0
+    for changed in diff["changed"]:
+        if changed_count >= 2 or len(items) >= limit:
+            break
+        if changed["kind"] not in {"config", "constant"}:
+            continue
+        items.append({
+            "change": "取值不同",
+            "kind": changed["kind"],
+            "name": changed["name"],
+            "role": "",
+            "old": f"{changed['old_file']}:{changed['old_line']}（{changed['old_value']}）",
+            "new": f"{changed['new_file']}:{changed['new_line']}（{changed['new_value']}）",
+            "impact": "同名符号取值不同，需确认是否为预期变更，避免新旧流程行为不一致",
+        })
+        changed_count += 1
+    return items
+
+
+def _shared_summary(shared: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """拆分风险共享依赖与合理复用，风险项限量输出，合理项只计数。"""
+    risk_items: list[dict[str, Any]] = []
+    benign = {"实体/DTO": 0, "工具/常量": 0, "其他公共类": 0}
+    per_kind: dict[str, int] = {}
+    for item in shared:
+        kind = item["kind"]
+        if kind == "工具/公共类":
+            short = item["name"].rsplit(".", 1)[-1]
+            if not BEHAVIORAL_CLASS_RE.search(short) or BENIGN_CLASS_RE.search(short):
+                if re.search(r"(dto|vo|request|response|entity|model)", short, re.I):
+                    benign["实体/DTO"] += 1
+                elif re.search(r"(util|helper|constant|enum)", short, re.I):
+                    benign["工具/常量"] += 1
+                else:
+                    benign["其他公共类"] += 1
+                continue
+            if re.search(r"(repository|mapper|dao)", short, re.I):
+                kind = "共享数据访问"
+            elif re.search(r"(service|manager|facade)", short, re.I):
+                kind = "公共业务类"
+            else:
+                kind = "公共组件"
+        if per_kind.get(kind, 0) >= SHARED_KIND_LIMITS.get(kind, 4):
+            continue
+        per_kind[kind] = per_kind.get(kind, 0) + 1
+        impact = SHARED_IMPACT.get(kind)
+        action = SHARED_ACTION.get(kind)
+        if kind == "共享数据访问":
+            impact = "两侧共用数据访问接口，修改查询或返回结构会同时影响新旧流程"
+            action = "评估是否拆出独立数据访问层，或为改动补充双侧回归"
+        elif kind == "公共业务类":
+            impact = "两侧共用业务类，修改公共逻辑会同时影响新旧流程"
+            action = "确认公共逻辑变更的兼容性，必要时复制为流程私有实现"
+        elif kind == "公共组件":
+            impact = "两侧共用公共组件，修改会同时影响新旧流程"
+            action = "确认组件变更的兼容性和发布顺序"
+        risk_items.append({
+            **item,
+            "kind": kind,
+            "impact": impact or item.get("note", ""),
+            "action": action or "确认并存期间互不影响",
+        })
+        if len(risk_items) >= 14:
+            break
+    return risk_items, benign
+
+
+def _build_issues(
+    risk_shared: list[dict[str, Any]],
+    key_diff: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    issues: list[dict[str, Any]] = []
+    for item in risk_shared[:8]:
+        issues.append({
+            "level": item["risk"],
+            "item": f"{item['kind']}：{item['name']}",
+            "location": item.get("old_evidence") or item.get("new_evidence") or "-",
+            "impact": item["impact"],
+            "action": item["action"],
             "needs_confirm": True,
         })
-    return results
+    for item in key_diff:
+        if item["change"] != "取值不同" or len(issues) >= 10:
+            continue
+        issues.append({
+            "level": "P1",
+            "item": f"同名{item['kind']}取值不同：{item['name']}",
+            "location": item["old"] if item["old"] != "-" else item["new"],
+            "impact": item["impact"],
+            "action": "确认差异是否为预期，补充新旧入口对照用例",
+            "needs_confirm": True,
+        })
+    old_only_added = 0
+    for item in sorted(key_diff, key=lambda value: 0 if value["kind"] == "class" else 1):
+        if item["change"] != "仅旧有" or len(issues) >= 10 or old_only_added >= 2:
+            continue
+        if item["role"] not in {"入口", "编排", "处理器"}:
+            continue
+        issues.append({
+            "level": "P2",
+            "item": f"旧流程仍有实现：{item['name']}",
+            "location": item["old"],
+            "impact": "新流程未识别到对应类，可能存在改名、合并或遗漏",
+            "action": "确认旧实现的下线顺序，或在新流程补齐对应能力",
+            "needs_confirm": True,
+        })
+        old_only_added += 1
+    for index, item in enumerate(issues, 1):
+        item["id"] = f"F-{index:02d}"
+    return issues
+
+
+def _executive(
+    risk: str,
+    key_diff: list[dict[str, Any]],
+    risk_shared: list[dict[str, Any]],
+    issues: list[dict[str, Any]],
+    old: dict[str, Any],
+    new: dict[str, Any],
+) -> dict[str, Any]:
+    if risk == "高":
+        conclusion = "存在共享表、配置或跨流程依赖，不建议在未完成隔离验证前直接切换。"
+        coexistence = "需先验证共享依赖和关键差异，再评估并存切换"
+    elif risk == "中":
+        conclusion = "结构上具备并存基础，但存在需要先核对的关键差异。"
+        coexistence = "可并存，需完成关键差异和回归验证"
+    else:
+        conclusion = "未发现高风险共享依赖，结构上具备并存条件。"
+        coexistence = "可并存，仍需验证入口和报文兼容"
+    top_diff = [f"{item['change']}：{item['name']}" for item in key_diff[:3]]
+    top_risk = [f"{item['kind']}：{item['name']}" for item in risk_shared[:3]]
+    actions = [item["action"] for item in issues[:3]]
+    return {
+        "conclusion": conclusion,
+        "coexistence": coexistence,
+        "top_differences": top_diff or ["未发现类、接口、配置级关键差异"],
+        "top_risks": top_risk or ["未发现需要重点隔离的共享依赖"],
+        "actions": actions or ["完成新旧入口基础链路和异常场景回归"],
+        "old_scope": f"{len(old['files'])} 个文件 / {len(old['symbols'])} 个符号",
+        "new_scope": f"{len(new['files'])} 个文件 / {len(new['symbols'])} 个符号",
+    }
+
+
+ROLE_GRAPH_PRIORITY = {
+    "入口": 0,
+    "设计模式": 1,
+    "编排": 2,
+    "处理器": 3,
+    "数据访问": 4,
+    "流水": 5,
+    "代理出口": 6,
+}
+
+
+def build_main_flow_graph(profile: dict[str, Any], limit: int = 10, external_limit: int = 6) -> dict[str, Any]:
+    """只画入口可达的主链路，过滤报文、工具、常量和边缘类。"""
+    files = profile["files"]
+    if not files:
+        return {"mermaid": 'flowchart LR\n  empty["未匹配到文件"]', "nodes": 1, "edges": 0, "omitted": 0}
+
+    by_class = {item["class"]: item for item in files}
+    allowed = {name: item for name, item in by_class.items() if item.get("role") in ROLE_GRAPH_PRIORITY}
+    entries = [item["class"] for item in files if item.get("role") == "入口"]
+    if not entries:
+        entries = sorted(
+            allowed,
+            key=lambda name: len(by_class[name].get("refs", set())),
+            reverse=True,
+        )[:1]
+    if not entries:
+        entries = [files[0]["class"]]
+
+    selected: list[str] = []
+    seen: set[str] = set()
+    queue: list[tuple[str, int]] = [(name, 0) for name in entries[:2]]
+    while queue and len(selected) < limit:
+        current, depth = queue.pop(0)
+        if current in seen or current not in allowed:
+            continue
+        seen.add(current)
+        selected.append(current)
+        if depth >= 4:
+            continue
+        refs = sorted(
+            by_class[current].get("refs", set()),
+            key=lambda name: ROLE_GRAPH_PRIORITY.get(allowed.get(name, {}).get("role", ""), 9),
+        )
+        for ref in refs:
+            if ref in allowed and ref not in seen:
+                queue.append((ref, depth + 1))
+
+    if not selected:
+        selected = entries[:1]
+
+    ids = {name: f"n{index}" for index, name in enumerate(selected)}
+    lines = ["flowchart LR"]
+    for name, node in ids.items():
+        role = by_class[name].get("role", "其他")
+        style = ROLE_STYLE.get(role)
+        suffix = f":::{style}" if style else ""
+        lines.append(f'  {node}["{_graph_text(name)}<br/>{_graph_text(role, 12)}"]{suffix}')
+
+    edges: set[tuple[str, str]] = set()
+    for name in selected:
+        for ref in sorted(by_class[name].get("refs", set())):
+            if ref not in ids or ref == name:
+                continue
+            edge = (ids[name], ids[ref])
+            if edge in edges:
+                continue
+            edges.add(edge)
+            lines.append(f"  {ids[name]} --> {ids[ref]}")
+
+    external_ids: dict[tuple[str, str], str] = {}
+    selected_paths = {by_class[name]["path"] for name in selected}
+    for symbol in profile["symbols"]:
+        if symbol["kind"] not in {"table", "http", "mq", "job"} or symbol["file"] not in selected_paths:
+            continue
+        if len(external_ids) >= external_limit:
+            break
+        key = (symbol["kind"], symbol["name"])
+        if key not in external_ids:
+            node = f"e{len(external_ids)}"
+            label = _graph_text(symbol["name"])
+            if symbol["kind"] == "table":
+                lines.append(f'  {node}[("{label}")]')
+            elif symbol["kind"] == "http":
+                lines.append(f'  {node}[/"{label}"/]')
+            elif symbol["kind"] == "mq":
+                lines.append('  ' + node + '{{"' + label + '"}}')
+            else:
+                lines.append(f'  {node}(["{label}"])')
+            external_ids[key] = node
+        owner = next((item["class"] for item in files if item["path"] == symbol["file"]), "")
+        if owner in ids:
+            edge = (ids[owner], external_ids[key])
+            if edge not in edges:
+                edges.add(edge)
+                lines.append(f"  {ids[owner]} --> {external_ids[key]}")
+
+    lines.extend(f"  {item}" for item in GRAPH_CLASS_DEFS)
+    return {
+        "mermaid": "\n".join(lines),
+        "nodes": len(ids) + len(external_ids),
+        "edges": len(edges),
+        "omitted": max(0, len(files) - len(selected)),
+    }
 
 
 def _risk_level(shared: list[dict[str, Any]], diff: dict[str, Any]) -> str:
@@ -823,16 +1473,15 @@ def _risk_level(shared: list[dict[str, Any]], diff: dict[str, Any]) -> str:
 
 
 def _build_regression(
-    shared: list[dict[str, Any]],
-    diff: dict[str, Any],
-    dimensions: list[dict[str, Any]],
+    risk_shared: list[dict[str, Any]],
+    key_diff: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     regression: list[dict[str, Any]] = []
-    hard = [item for item in shared if item["risk"] == "P0"]
+    hard = [item for item in risk_shared if item["risk"] == "P0"]
     if hard:
         regression.append({
             "priority": "P0",
-            "scope": "、".join(_names([{"name": item["name"]} for item in hard])[:10]),
+            "scope": _fmt_names([item["name"] for item in hard], 5),
             "reason": "新旧流程共用表或配置，并存期间存在读写互相影响风险",
             "cases": [
                 "新旧入口并行调用，核对共享表写入结果不冲突",
@@ -840,20 +1489,15 @@ def _build_regression(
                 "验证一侧发布/回滚时另一侧仍可用",
             ],
         })
-    if diff["changed"]:
+    if any(item["risk"] == "P1" for item in risk_shared) or any(item["change"] == "取值不同" for item in key_diff):
+        p1_names = [item["name"] for item in risk_shared if item["risk"] == "P1"]
+        if not p1_names:
+            p1_names = [item["name"] for item in key_diff if item["change"] == "取值不同"]
         regression.append({
             "priority": "P1",
-            "scope": "、".join(item["name"] for item in diff["changed"][:10]),
-            "reason": "同名符号在两侧取值或包路径不同",
-            "cases": ["逐项核对差异项在真实报文/配置中的取值", "补充差异项的对比用例"],
-        })
-    diff_dimensions = [item["name"] for item in dimensions if item["only_old"] or item["only_new"]]
-    if diff_dimensions:
-        regression.append({
-            "priority": "P1",
-            "scope": "、".join(diff_dimensions),
-            "reason": "这些维度存在仅一侧实现的符号，需确认是否遗漏或已下线",
-            "cases": [f"覆盖 {item} 维度的新旧流程对照用例" for item in diff_dimensions[:6]],
+            "scope": _fmt_names(p1_names[:5], 5),
+            "reason": "存在跨流程依赖、共用出口或同名取值差异",
+            "cases": ["逐项核对共享出口的限流和超时", "核对同名配置取值", "验证一侧下线或回滚不影响另一侧"],
         })
     regression.append({
         "priority": "P2",
@@ -861,11 +1505,11 @@ def _build_regression(
         "reason": "并存验证的基础项",
         "cases": [
             "分别通过旧入口和新入口发起一笔正常交易",
-            "分别验证异常、超时、重试场景",
+            "分别验证异常、超时和重复请求场景",
             "比对两侧日志、流水和返回报文",
         ],
     })
-    return regression
+    return regression[:4]
 
 
 def _graph_text(value: Any, limit: int = 80) -> str:
@@ -1036,12 +1680,10 @@ def build_shared_graph(
 def build_graphs(
     old: dict[str, Any],
     new: dict[str, Any],
-    shared: list[dict[str, Any]],
 ) -> dict[str, Any]:
     return {
-        "old": {"title": f"{old['name']}链路", **build_flow_graph(old)},
-        "new": {"title": f"{new['name']}链路", **build_flow_graph(new)},
-        "shared": {"title": "共享依赖", **build_shared_graph(old, new, shared)},
+        "old": {"title": f"{old['name']}主链路", **build_main_flow_graph(old)},
+        "new": {"title": f"{new['name']}主链路", **build_main_flow_graph(new)},
     }
 
 
@@ -1078,6 +1720,7 @@ def build_flow_report(
     flow_config: dict[str, Any],
     project_name: str = "",
     flow_file: str = "",
+    detail: str = "concise",
 ) -> dict[str, Any]:
     old_config = flow_config.get("old_flow") or {}
     new_config = flow_config.get("new_flow") or {}
@@ -1097,44 +1740,62 @@ def build_flow_report(
         raise PreflightError("new_flow 未匹配到任何文件，请检查 entries / packages 配置")
     diff = compare_symbols(old["symbols"], new["symbols"])
     shared = shared_dependencies(old, new)
-    graphs = build_graphs(old, new, shared)
-    dimensions = evaluate_dimensions(
+    type_relations = {
+        "old": extract_type_relations(repo, old),
+        "new": extract_type_relations(repo, new),
+    }
+    graphs = build_graphs(old, new)
+    dimensions, skipped_dimensions = evaluate_dimensions(
         list(flow_config.get("dimensions") or []),
         old,
         new,
         shared,
+        type_relations,
     )
+    risk_shared, benign_shared = _shared_summary(shared)
+    key_diff = _key_diff_items(diff)
+    issues = _build_issues(risk_shared, key_diff)
+    risk = _risk_level(shared, diff)
 
     summary = {
-        "risk": _risk_level(shared, diff),
+        "risk": risk,
         "old_symbols": len(old["symbols"]),
         "new_symbols": len(new["symbols"]),
+        "old_files": len(old["files"]),
+        "new_files": len(new["files"]),
         "only_old": len(diff["only_old"]),
         "only_new": len(diff["only_new"]),
         "changed": len(diff["changed"]),
         "shared": len(shared),
+        "shared_risk": len(risk_shared),
+        "shared_benign": sum(benign_shared.values()),
+        "benign_shared": benign_shared,
         "dimensions": len(dimensions),
+        "skipped_dimensions": skipped_dimensions,
+        "issues": len(issues),
+        "key_differences": len(key_diff),
     }
 
     uncovered = [
         {"item": "跨仓库调用", "reason": "只扫描当前仓库，其他服务通过 RPC/MQ 的调用未知"},
         {"item": "动态路由与反射", "reason": "运行时决定的分发、策略选择无法从静态文本还原"},
         {"item": "配置中心实际值", "reason": "仓库配置不代表各环境运行时生效值"},
-        {"item": "业务语义等价", "reason": "工具只输出结构差异，需按 prompts/flow-compare.md 由模型判断"},
         {"item": "灰度与流量切换", "reason": "入口开关、路由比例、回滚策略不在代码内"},
         {"item": "数据迁移与兼容", "reason": "共享表的历史数据、字段兼容性和补数方案未覆盖"},
+        {"item": "业务语义等价", "reason": "工具给出结构事实和待核对项，业务规则是否等价仍需按 prompts/flow-compare.md 判断"},
     ]
+    if skipped_dimensions:
+        uncovered.append({
+            "item": "未识别到结构证据的维度",
+            "reason": "、".join(skipped_dimensions) + "；代码中没有匹配到可定位的类、配置或表，需人工确认",
+        })
     if info.get("dirty"):
         uncovered.append({"item": "未提交修改", "reason": "工作区存在未提交变更，扫描结果包含工作区当前内容"})
-
-    type_relations = {
-        "old": extract_type_relations(repo, old),
-        "new": extract_type_relations(repo, new),
-    }
 
     return {
         "schema_version": SCHEMA_VERSION,
         "mode": "flow-compare",
+        "detail": detail,
         "meta": {
             "project_name": project_name or repo.name,
             "repo": str(repo),
@@ -1150,12 +1811,17 @@ def build_flow_report(
         },
         "flows": {"old": _flow_meta(old), "new": _flow_meta(new)},
         "summary": summary,
-        "diff": diff,
-        "shared_dependencies": shared,
+        "executive": _executive(risk, key_diff, risk_shared, issues, old, new),
+        "key_differences": key_diff,
+        "shared_dependencies": risk_shared,
+        "benign_shared": benign_shared,
         "dimensions": dimensions,
+        "issues": issues,
         "graphs": graphs,
         "type_relations": type_relations,
         "roles": {"old": old["roles"], "new": new["roles"]},
-        "regression": _build_regression(shared, diff, dimensions),
+        "regression": _build_regression(risk_shared, key_diff),
         "uncovered": uncovered,
+        # 完整数据保留在 JSON / Excel，默认报告不展开。
+        "diff": diff,
     }

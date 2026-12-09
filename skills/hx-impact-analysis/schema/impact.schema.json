@@ -2,9 +2,21 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "hx-impact-analysis report",
   "type": "object",
-  "required": ["schema_version", "meta", "summary", "changes", "impacts", "regression", "uncovered"],
+  "required": ["schema_version", "meta", "summary", "executive", "key_changes", "key_impacts", "changes", "impacts", "regression", "uncovered"],
   "properties": {
     "schema_version": {"type": "string"},
+    "detail": {"enum": ["concise", "full"]},
+    "executive": {
+      "type": "object",
+      "required": ["conclusion", "scope", "top_changes", "top_impacts", "actions"],
+      "properties": {
+        "conclusion": {"type": "string"},
+        "scope": {"type": "string"},
+        "top_changes": {"type": "array", "items": {"type": "string"}},
+        "top_impacts": {"type": "array", "items": {"type": "string"}},
+        "actions": {"type": "array", "items": {"type": "string"}}
+      }
+    },
     "meta": {
       "type": "object",
       "required": ["base_ref", "head_ref", "base_sha", "head_sha", "merge_base"],
@@ -35,6 +47,8 @@
         "changes": {"type": "integer"}
       }
     },
+    "key_changes": {"type": "array", "items": {"type": "object"}},
+    "key_impacts": {"type": "array", "items": {"type": "object"}},
     "changes": {
       "type": "array",
       "items": {

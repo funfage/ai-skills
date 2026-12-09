@@ -1,9 +1,9 @@
 ---
 name: hx-impact-analysis
 description: 分析 Java/Spring/MyBatis 变更的影响范围，也支持同仓库并存的新旧流程对比，输出受影响入口、调用方、数据、配置和回归范围。
-version: 0.3.0
+version: 0.4.0
 schema_version: "1.0"
-template_version: 0.3.0
+template_version: 0.4.0
 runtime: python3
 dependencies:
   - openpyxl>=3.1
@@ -38,6 +38,7 @@ dependencies:
 | formats | 否 | md,xlsx,html | 输出格式 |
 | project_name | 否 | 仓库目录名 | 报告项目名 |
 | max_refs | 否 | 30 | 每个变更符号最多保留的引用数 |
+| detail | 否 | concise | `concise`：只输出关键差异、风险和行动项；`full`：附录展开完整符号清单 |
 
 ## 分析流程
 
@@ -49,7 +50,7 @@ dependencies:
 
 生成 `change-context.json` 和 `diff.patch`，排除 `target/`、`build/`、`*.lock`、`generated/` 等。
 
-### 3. 提取变更符号
+### 3. 提取变更符号[dist](../../dist)
 
 从新增行和变更文件中提取：
 
@@ -124,14 +125,15 @@ python3.12 scripts/analyze.py \
 
 1. 按 `entries`（类名范围）/ `packages`（包范围）选中新旧两侧文件；入口角色由注解或类名推断，不由 `entries` 强制指定；
 2. 提取类、方法、路由、配置键、表、MQ、定时任务、HTTP 出口、常量，并推断角色（入口/编排/处理器/数据访问/配置/工具/流水/报文）；
-3. 计算仅旧有、仅新有、同名不同；
-4. 检测共享表、配置键、MQ、出口和公共类，标记并存风险；
-5. 按 `dimensions` 输出每个维度的结构差异与证据；
-6. 解析类型声明，提取 `extends` / `implements`、抽象方法、接口方法和接口实现列表，写入 `type_relations`；
-7. 生成旧流程链路、新流程链路和共享依赖三张 Mermaid 图（Markdown 代码块 / HTML 内嵌渲染）；
-8. 生成 `flow-compare-ai-context.md`：只包含类型关系、接口实现和关键方法签名，供 AI 判断复用性、扩展性和设计模式。
+3. 计算仅旧有、仅新有、同名不同，但报告只列类、接口、配置、出口和表级**关键差异**，方法/常量/边缘类只计数；
+4. 检测共享表、配置键、MQ、出口和公共类；实体、DTO、工具类等合理复用只计数不展开，只列可能产生并存风险的依赖；
+5. 按 `dimensions` 生成可读的结构判断（入口数量、报文模型、编排模式、扩展点、设计模式等），没有证据的维度不输出空话；
+6. 解析类型声明，提取 `extends` / `implements`、抽象方法、接口方法和接口实现列表，写入 `type_relations`，用于判断模板方法、策略、工厂等模式；
+7. 只生成旧流程主链路和新流程主链路两张 Mermaid 图，从入口 BFS，过滤报文、工具、常量和边缘类；
+8. 生成 `flow-compare-ai-context.md`：只包含类型关系、接口实现和关键方法签名，供 AI 判断复用性、扩展性和设计模式；
+9. 生成“问题与优化清单”，把共享风险、同名取值差异和仅旧有实现转成可执行的待核对项。
 
-工具只给结构差异和证据；是否语义等价、是否遗漏业务规则，由模型按 `prompts/flow-compare.md` 基于 `flow-compare.json` 和 `flow-compare-ai-context.md` 判断，无法确认的进入“未覆盖”。
+默认输出为**精简视图**，目标是先看结论、关键差异、主要风险和行动项；完整符号数据保留在 `flow-compare.json`，需要时用 `--detail full` 展开附录。
 
 ### 输出
 
@@ -176,6 +178,6 @@ flow-output/
 
 ## 版本
 
-- skill：0.3.0
+- skill：0.4.0
 - schema：1.0
-- 模板：0.3.0
+- 模板：0.4.0

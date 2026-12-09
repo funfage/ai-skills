@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ report.meta.project_name or "代码变更" }} 影响范围分析报告</title>
 <style>
-:root{--bg:#f7f8fa;--card:#fff;--border:#e5e7eb;--text:#1f2937;--muted:#6b7280;--accent:#2563eb;--accent-soft:#eff6ff;--code:#f3f4f6;--high:#dc2626;--mid:#d97706;--low:#6b7280}
+:root{--bg:#f7f8fa;--card:#fff;--border:#e5e7eb;--text:#1f2937;--muted:#6b7280;--accent:#2563eb;--accent-soft:#eff6ff;--code:#f3f4f6}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.65 -apple-system,BlinkMacSystemFont,"Microsoft YaHei","PingFang SC",sans-serif}
 .wrap{max-width:1180px;margin:0 auto;padding:28px 24px 60px}
@@ -18,82 +18,102 @@ header p{margin:0;opacity:.9}
 .card span{color:var(--muted);font-size:12px}
 section{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:20px 22px;margin:16px 0}
 h2{margin:0 0 14px;padding-bottom:8px;border-bottom:2px solid var(--accent-soft);font-size:19px}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{border:1px solid var(--border);padding:8px 10px;text-align:left;vertical-align:top}
-th{background:#f1f5f9;font-weight:600;white-space:nowrap}
+h3{margin:16px 0 8px;font-size:15px;color:#1e3a8a}
+table{width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed}
+th,td{border:1px solid var(--border);padding:8px 10px;text-align:left;vertical-align:top;word-break:break-word;overflow-wrap:anywhere}
+th{background:#f1f5f9;font-weight:600}
 tr:nth-child(even) td{background:#fafafa}
-code{background:var(--code);padding:2px 5px;border-radius:4px;font-family:Consolas,Monaco,monospace;font-size:12px}
+code{background:var(--code);padding:2px 5px;border-radius:4px;font-family:Consolas,Monaco,monospace;font-size:12px;word-break:break-all;white-space:normal}
 .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600}
 .P0{background:#fee2e2;color:#b91c1c}.P1{background:#fef3c7;color:#b45309}.P2{background:#e5e7eb;color:#4b5563}
-.risk{font-size:16px;font-weight:700;color:var(--accent)}
 .note{color:var(--muted);font-size:12px}
-@media(max-width:800px){.cards{grid-template-columns:repeat(2,1fr)}}
-@media print{body{background:#fff}.wrap{padding:0}section,header{break-inside:avoid;border-radius:0}.no-print{display:none}}
+.summary-box{background:#f8fafc;border-left:4px solid var(--accent);padding:12px 16px;border-radius:8px;margin:10px 0}
+.summary-box strong{color:#1e3a8a}
+ul.tight{margin:6px 0 0;padding-left:20px}
+ul.tight li{margin:3px 0}
+@media(max-width:900px){.cards{grid-template-columns:repeat(2,1fr)}}
+@media print{body{background:#fff}.wrap{padding:0}section,header{break-inside:avoid;border-radius:0}}
 </style>
 </head>
 <body>
 <div class="wrap">
 <header>
 <h1>{{ report.meta.project_name or "代码变更" }} 影响范围分析报告</h1>
-<p>{{ report.meta.base_ref }} → {{ report.meta.head_ref }} · {{ report.meta.changed_files }} 个文件 · {{ report.meta.commit_count }} 个提交</p>
+<p>{{ report.meta.base_ref }} → {{ report.meta.head_ref }} · {{ report.meta.commit_count }} 个提交 · {{ report.meta.changed_files }} 个文件</p>
 </header>
 
 <div class="cards">
 <div class="card"><b>{{ report.summary.risk }}</b><span>风险等级</span></div>
 <div class="card"><b>{{ report.summary.impacts }}</b><span>影响点</span></div>
-<div class="card"><b>{{ report.summary.p0 }}</b><span>P0 影响</span></div>
-<div class="card"><b>{{ report.summary.suspected }}</b><span>疑似/待确认</span></div>
+<div class="card"><b>{{ report.summary.p0 }}</b><span>P0 高优先级</span></div>
+<div class="card"><b>{{ report.summary.changes }}</b><span>变更符号</span></div>
 </div>
 
 <section>
-<h2>一、变更范围</h2>
-<p><strong>merge-base：</strong><code>{{ report.meta.merge_base[:8] }}</code>　
-<strong>生成时间：</strong>{{ report.meta.generated_at }}</p>
-<ul>
-{% for commit in report.meta.commits %}
-<li><code>{{ commit }}</code></li>
-{% else %}
-<li>无提交记录</li>
-{% endfor %}
+<h2>一、结论</h2>
+<div class="summary-box">
+<p><strong>总体判断：</strong>{{ report.executive.conclusion }}</p>
+<p class="note">变更规模：{{ report.executive.scope }}　影响点：P0 {{ report.summary.p0 }} / P1 {{ report.summary.p1 }} / P2 {{ report.summary.p2 }}</p>
+</div>
+<h3>关键变更</h3>
+<ul class="tight">
+{% for item in report.executive.top_changes %}<li>{{ item }}</li>{% else %}<li>未提取到类、接口或配置级变更</li>{% endfor %}
+</ul>
+<h3>重点影响</h3>
+<ul class="tight">
+{% for item in report.executive.top_impacts %}<li>{{ item }}</li>{% else %}<li>未发现明确的下游引用</li>{% endfor %}
+</ul>
+<h3>建议先做什么</h3>
+<ul class="tight">
+{% for item in report.executive.actions %}<li>{{ item }}</li>{% endfor %}
 </ul>
 </section>
 
 <section>
-<h2>二、变更符号</h2>
+<h2>二、关键变更</h2>
+<p class="note">只列接口、类、配置、表和任务级变更；方法级变更只计数。</p>
 <table>
-<thead><tr><th>类型</th><th>名称</th><th>位置</th><th>说明</th></tr></thead>
+<colgroup><col style="width:10%"><col style="width:28%"><col style="width:40%"><col style="width:22%"></colgroup>
+<thead><tr><th>类型</th><th>名称</th><th>位置</th><th>影响</th></tr></thead>
 <tbody>
-{% for change in report.changes %}
-<tr><td>{{ change.type }}</td><td>{{ change.name }}</td><td><code>{{ change.file }}:{{ change.line }}</code></td><td>{{ change.detail }}</td></tr>
+{% for item in report.key_changes %}
+<tr><td>{{ item.type }}</td><td>{{ item.name }}</td><td><code>{{ item.file }}:{{ item.line }}</code></td><td>{{ item.impact }}</td></tr>
+{% else %}
+<tr><td colspan="4" class="note">未提取到关键变更</td></tr>
 {% endfor %}
 </tbody>
 </table>
+{% if report.summary.changes > report.key_changes | length %}
+<p class="note">另有 {{ report.summary.changes - report.key_changes | length }} 个方法或细节变更未展开，其中方法变更 {{ report.summary.method_changes }} 个。</p>
+{% endif %}
 </section>
 
 <section>
-<h2>三、影响清单</h2>
-<p class="note">按优先级排序；置信度“中/低”以及跨模块影响建议人工确认。</p>
+<h2>三、重点影响</h2>
 <table>
-<thead><tr><th>ID</th><th>类型</th><th>对象</th><th>方向</th><th>优先级</th><th>置信度</th><th>位置</th><th>影响说明</th></tr></thead>
+<colgroup><col style="width:7%"><col style="width:12%"><col style="width:20%"><col style="width:8%"><col style="width:31%"><col style="width:22%"></colgroup>
+<thead><tr><th>优先级</th><th>类型</th><th>对象</th><th>方向</th><th>位置</th><th>影响说明</th></tr></thead>
 <tbody>
-{% for item in report.impacts|sort(attribute='priority') %}
-<tr>
-<td>{{ item.id }}</td><td>{{ item.type }}</td><td>{{ item.object }}</td><td>{{ item.direction }}</td>
-<td><span class="pill {{ item.priority }}">{{ item.priority }}</span></td>
-<td>{{ item.confidence }}</td><td><code>{{ item.file }}:{{ item.line }}</code></td><td>{{ item.impact }}</td>
-</tr>
+{% for item in report.key_impacts %}
+<tr><td><span class="pill {{ item.priority }}">{{ item.priority }}</span></td><td>{{ item.type }}</td><td>{{ item.object }}</td><td>{{ item.direction }}</td><td><code>{{ item.file }}:{{ item.line }}</code></td><td>{{ item.impact }}</td></tr>
+{% else %}
+<tr><td colspan="6" class="note">未发现明确的下游引用</td></tr>
 {% endfor %}
 </tbody>
 </table>
+{% if report.summary.impacts > report.key_impacts | length %}
+<p class="note">另有 {{ report.summary.impacts - report.key_impacts | length }} 个低优先级或重复影响点未展开，完整清单见 Excel。</p>
+{% endif %}
 </section>
 
 <section>
 <h2>四、回归范围</h2>
 <table>
+<colgroup><col style="width:7%"><col style="width:23%"><col style="width:28%"><col style="width:42%"></colgroup>
 <thead><tr><th>优先级</th><th>范围</th><th>原因</th><th>建议用例</th></tr></thead>
 <tbody>
 {% for item in report.regression %}
-<tr><td><span class="pill {{ item.priority }}">{{ item.priority }}</span></td><td>{{ item.scope }}</td><td>{{ item.reason }}</td><td>{{ item.cases|join("；") }}</td></tr>
+<tr><td><span class="pill {{ item.priority }}">{{ item.priority }}</span></td><td>{{ item.scope }}</td><td>{{ item.reason }}</td><td>{{ item.cases | join("；") }}</td></tr>
 {% endfor %}
 </tbody>
 </table>
@@ -101,14 +121,28 @@ code{background:var(--code);padding:2px 5px;border-radius:4px;font-family:Consol
 
 <section>
 <h2>五、未覆盖与待确认</h2>
-<ul>
-{% for item in report.uncovered %}
-<li><strong>{{ item.item }}</strong>：{{ item.reason }}</li>
-{% endfor %}
+<ul class="tight">
+{% for item in report.uncovered %}<li><strong>{{ item.item }}</strong>：{{ item.reason }}</li>{% endfor %}
 </ul>
 </section>
 
-<p class="note">生成工具：hx-impact-analysis {{ report.meta.skill_version }} · 模板 {{ report.meta.template_version }} · 静态分析结果需人工复核。</p>
+{% if report.detail == "full" %}
+<section>
+<h2>附录：完整变更与影响清单</h2>
+<h3>A.1 全部变更符号</h3>
+<table><colgroup><col style="width:10%"><col style="width:30%"><col style="width:40%"><col style="width:20%"></colgroup>
+<thead><tr><th>类型</th><th>名称</th><th>位置</th><th>说明</th></tr></thead><tbody>
+{% for change in report.changes %}<tr><td>{{ change.type }}</td><td>{{ change.name }}</td><td><code>{{ change.file }}:{{ change.line }}</code></td><td>{{ change.detail }}</td></tr>{% endfor %}
+</tbody></table>
+<h3>A.2 全部影响清单</h3>
+<table><colgroup><col style="width:6%"><col style="width:11%"><col style="width:20%"><col style="width:7%"><col style="width:34%"><col style="width:22%"></colgroup>
+<thead><tr><th>ID</th><th>类型</th><th>对象</th><th>优先级</th><th>位置</th><th>影响说明</th></tr></thead><tbody>
+{% for item in report.impacts %}<tr><td>{{ item.id }}</td><td>{{ item.type }}</td><td>{{ item.object }}</td><td>{{ item.priority }}</td><td><code>{{ item.file }}:{{ item.line }}</code></td><td>{{ item.impact }}</td></tr>{% endfor %}
+</tbody></table>
+</section>
+{% endif %}
+
+<p class="note">生成工具：hx-impact-analysis {{ report.meta.skill_version }} · 模板 {{ report.meta.template_version }} · {{ report.meta.generated_at }}</p>
 </div>
 </body>
 </html>

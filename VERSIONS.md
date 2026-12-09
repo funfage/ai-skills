@@ -18,3 +18,4 @@
 | hx-impact-analysis | 0.2.3 | hx-impact-analysis/v0.2.3 | 2026-12-08 | 修正流程角色判定，entries 仅圈定范围；完成 java-exam 真实项目验证 |
 | hx-impact-analysis | 0.2.4 | hx-impact-analysis/v0.2.4 | 2026-12-08 | 修复 HTML 表格错位：固定布局、列宽和长路径换行 |
 | hx-impact-analysis | 0.3.0 | hx-impact-analysis/v0.3.0 | 2026-12-08 | 新增类型关系解析和 AI 分析上下文，支持继承/实现/设计模式判断 |
+| hx-impact-analysis | 0.4.0 | hx-impact-analysis/v0.4.0 | 2026-12-09 | 报告精简：关键差异、风险依赖、主链路图、问题清单；diff 模式同步精简 |

@@ -65,6 +65,8 @@ def _is_definition_line(line: str, name: str) -> bool:
         return True
     if re.match(r"^[\w<>\[\].,\s]+\s+" + re.escape(name) + r"\s*\([^)]*\)\s*;", stripped):
         return True
+    if re.search(r"\b(?:class|interface|enum)\s+" + re.escape(name) + r"\b", stripped):
+        return True
     return False
 
 
@@ -194,7 +196,128 @@ def _uncovered(context: dict[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
-def analyze(context: dict[str, Any], changes: list[dict[str, Any]], repo: Path, max_refs: int = 30) -> dict[str, Any]:
+CHANGE_PRIORITY = {"api": 0, "config": 1, "table": 2, "class": 3, "job": 4, "mq": 5, "method": 6}
+BUSINESS_CLASS_RE = re.compile(
+    r"(controller|service|repository|mapper|dao|client|config|handler|listener|job|interceptor|filter|facade)",
+    re.I,
+)
+LOW_VALUE_CLASS_RE = re.compile(
+    r"(application|response|request|dto|vo$|entity$|model$|enum$|constant|errorcode$|exception$|resource$)",
+    re.I,
+)
+
+
+def _class_change_impact(name: str) -> tuple[int, str]:
+    """给类变更排序并生成更具体的说明，过滤启动类、DTO、异常等低价值项。"""
+    if LOW_VALUE_CLASS_RE.search(name) and not re.search(r"handler", name, re.I):
+        return 9, ""
+    if re.search(r"controller", name, re.I):
+        return 0, "入口类变更，所有调用方和路由需同步"
+    if re.search(r"service", name, re.I):
+        return 1, "业务服务变更，需核对编排、事务和远程调用"
+    if re.search(r"(client|config)", name, re.I):
+        return 2, "客户端或配置变更，需核对地址、超时、重试和降级"
+    if re.search(r"(repository|mapper|dao)", name, re.I):
+        return 3, "数据访问变更，需核对 SQL、返回结构和分页"
+    if re.search(r"handler", name, re.I):
+        return 4, "处理器变更，需核对策略映射和异常分支"
+    return 5, "类结构变更，需核对继承、注入和序列化"
+
+
+def _key_changes(changes: list[dict[str, Any]], limit: int = 8) -> list[dict[str, Any]]:
+    """只保留接口、业务类、配置、表和任务等关键变更，过滤 DTO/异常/启动类。"""
+    picked: list[tuple[int, int, dict[str, Any], str]] = []
+    for item in changes:
+        if item["type"] == "method":
+            continue
+        impact = {
+            "api": "接口路径或方法变更，所有调用方需同步",
+            "config": "配置键变更，需核对各环境取值和默认值",
+            "table": "表或字段变更，需核对 DDL、数据和兼容性",
+            "job": "任务变更，需核对调度和重复执行",
+            "mq": "消息监听变更，需核对消费组和幂等",
+        }.get(item["type"], "代码变更")
+        score = CHANGE_PRIORITY.get(item["type"], 9)
+        if item["type"] == "class":
+            score, impact = _class_change_impact(item["name"])
+            if not impact:
+                continue
+        picked.append((score, CHANGE_PRIORITY.get(item["type"], 9), item, impact))
+    picked.sort(key=lambda value: (value[0], value[1], value[2]["file"], value[2]["line"]))
+    result: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for _, _, item, impact in picked:
+        key = (item["type"], item["name"])
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append({**item, "impact": impact})
+        if len(result) >= limit:
+            break
+    return result
+
+
+def _key_impacts(
+    impacts: list[dict[str, Any]],
+    key_changes: list[dict[str, Any]],
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """优先展示关键变更对象的影响，避免被通用类名的引用淹没。"""
+    order = {"P0": 0, "P1": 1, "P2": 2}
+    key_names = {item["name"] for item in key_changes}
+    preferred = [item for item in impacts if item["object"] in key_names]
+    candidates = preferred or impacts
+    result: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in sorted(
+        candidates,
+        key=lambda value: (order.get(value["priority"], 9), 0 if value["direction"] == "直接" else 1, value["id"]),
+    ):
+        key = (item["object"], item["type"])
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(item)
+        if len(result) >= limit:
+            break
+    return result
+
+
+def _executive(
+    report: dict[str, Any],
+    key_changes: list[dict[str, Any]],
+    key_impacts: list[dict[str, Any]],
+) -> dict[str, Any]:
+    summary = report["summary"]
+    risk = summary["risk"]
+    if risk == "高":
+        conclusion = "变更影响入口或数据等高优先级对象，建议修改并完成重点回归后再提交。"
+    elif risk == "中":
+        conclusion = "变更存在中等影响面，需完成调用方和配置核对。"
+    else:
+        conclusion = "未发现高优先级影响点，按基础回归验证即可。"
+    top_changes = [f"{item['type']}：{item['name']}" for item in key_changes[:3]]
+    top_impacts = [f"{item['priority']} {item['type']}：{item['object']}" for item in key_impacts[:3]]
+    actions = [f"覆盖 {item['object']} 相关正常/异常路径" for item in key_impacts[:3]]
+    if not actions:
+        actions = ["执行编译和受影响模块单测", "验证变更入口的正常和异常路径"]
+    meta = report["meta"]
+    return {
+        "conclusion": conclusion,
+        "scope": f"{meta.get('changed_files', 0)} 个文件 / {len(report['changes'])} 个变更符号",
+        "top_changes": top_changes or ["未提取到类、接口或配置级变更"],
+        "top_impacts": top_impacts or ["未发现明确的下游引用"],
+        "actions": actions,
+    }
+
+
+def analyze(
+    context: dict[str, Any],
+    changes: list[dict[str, Any]],
+    repo: Path,
+    max_refs: int = 30,
+    detail: str = "concise",
+) -> dict[str, Any]:
     index = [{"path": path, "text": text} for path, text in iter_source_files(repo)]
     impacts: list[dict[str, Any]] = []
 
@@ -230,8 +353,13 @@ def analyze(context: dict[str, Any], changes: list[dict[str, Any]], repo: Path, 
     suspected = len(impacts) - confirmed
     risk = "高" if p0 else ("中" if p1 else "低")
 
-    return {
+    key_changes = _key_changes(changes)
+    key_impacts = _key_impacts(impacts, key_changes)
+    key_names = {item["name"] for item in key_changes}
+    regression_impacts = [item for item in impacts if item["object"] in key_names] or impacts
+    report = {
         "schema_version": "1.0",
+        "detail": detail,
         "meta": {
             **context.get("meta", {}),
             "generated_at": context.get("meta", {}).get("generated_at"),
@@ -248,9 +376,16 @@ def analyze(context: dict[str, Any], changes: list[dict[str, Any]], repo: Path, 
             "suspected": suspected,
             "changes": len(changes),
             "impacts": len(impacts),
+            "key_changes": len(key_changes),
+            "key_impacts": len(key_impacts),
+            "method_changes": len([item for item in changes if item["type"] == "method"]),
         },
         "changes": changes,
         "impacts": impacts,
-        "regression": _build_regression(impacts, changes),
+        "key_changes": key_changes,
+        "key_impacts": key_impacts,
+        "regression": _build_regression(regression_impacts, changes),
         "uncovered": _uncovered(context),
     }
+    report["executive"] = _executive(report, key_changes, key_impacts)
+    return report

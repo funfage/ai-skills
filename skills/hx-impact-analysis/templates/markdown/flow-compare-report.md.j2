@@ -1,127 +1,118 @@
 # {{ report.meta.project_name or "项目" }} 新旧流程对比分析报告
 
-> 模式：flow-compare（同仓库并存的新旧流程结构对比）。本报告只给出可定位的结构差异与证据，业务语义是否等价需结合 `prompts/flow-compare.md` 判断。
+> {{ report.flows.old.name }} vs {{ report.flows.new.name }} · 代码快照 {{ report.meta.head_ref }}（{{ report.meta.head_sha[:8] or "-" }}）
+>
+> 默认精简视图：只保留关键差异、风险和对行动项。完整符号清单见 `flow-compare.json` 或 Excel。
 
-## 一、对比结论
+## 一、结论
 
 - 风险等级：**{{ report.summary.risk }}**
-- 旧流程：{{ report.flows.old.name }}（{{ report.flows.old.file_count }} 个文件、{{ report.flows.old.symbol_count }} 个符号）
-- 新流程：{{ report.flows.new.name }}（{{ report.flows.new.file_count }} 个文件、{{ report.flows.new.symbol_count }} 个符号）
-- 符号差异：仅旧有 {{ report.summary.only_old }} 项、仅新有 {{ report.summary.only_new }} 项、同名不同 {{ report.summary.changed }} 项
-- 共享依赖：{{ report.summary.shared }} 项
-- 对比维度：{{ report.summary.dimensions }} 个
+- 并存判断：{{ report.executive.coexistence }}
+- 总体结论：{{ report.executive.conclusion }}
+- 旧流程规模：{{ report.executive.old_scope }}
+- 新流程规模：{{ report.executive.new_scope }}
 
-## 二、流程范围
+### 关键差异
 
-| 项目 | 旧流程 | 新流程 |
-|---|---|---|
-| 名称 | {{ report.flows.old.name }} | {{ report.flows.new.name }} |
-| 范围类 | {{ report.flows.old.entries | join("、") or "-" }} | {{ report.flows.new.entries | join("、") or "-" }} |
-| 包路径 | {{ report.flows.old.packages | join("、") or "-" }} | {{ report.flows.new.packages | join("、") or "-" }} |
-| 文件数 | {{ report.flows.old.file_count }} | {{ report.flows.new.file_count }} |
-| 符号数 | {{ report.flows.old.symbol_count }} | {{ report.flows.new.symbol_count }} |
-
-### 旧流程文件
-
-{% for path in report.flows.old.files %}
-- `{{ path }}`
+{% for item in report.executive.top_differences %}
+- {{ item }}
 {% else %}
-- 未匹配到文件
+- 未发现类、接口、配置级关键差异
 {% endfor %}
 
-### 新流程文件
+### 主要风险
 
-{% for path in report.flows.new.files %}
-- `{{ path }}`
+{% for item in report.executive.top_risks %}
+- {{ item }}
 {% else %}
-- 未匹配到文件
+- 未发现需要重点隔离的共享依赖
 {% endfor %}
 
-## 三、符号差异
+### 建议先做什么
 
-### 3.1 仅旧流程存在
-
-| 类型 | 名称 | 角色 | 位置 | 说明 |
-|---|---|---|---|---|
-{% for item in report.diff.only_old %}
-| {{ item.kind }} | {{ item.name }} | {{ item.role }} | `{{ item.file }}:{{ item.line }}` | {{ item.detail | replace("|", "\\|") }} |
-{% else %}
-| - | 无 | - | - | - |
+{% for item in report.executive.actions %}
+- {{ item }}
 {% endfor %}
 
-### 3.2 仅新流程存在
+## 二、关键结构差异
 
-| 类型 | 名称 | 角色 | 位置 | 说明 |
-|---|---|---|---|---|
-{% for item in report.diff.only_new %}
-| {{ item.kind }} | {{ item.name }} | {{ item.role }} | `{{ item.file }}:{{ item.line }}` | {{ item.detail | replace("|", "\\|") }} |
+> 只列类、接口、配置、出口和表级差异；方法、常量、工具类不在这里展开。完整差异见附录。
+
+| 差异 | 类型 | 名称 | 旧流程 | 新流程 | 影响判断 |
+|---|---|---|---|---|---|
+{% for item in report.key_differences %}
+| {{ item.change }} | {{ item.kind }} | {{ item.name }} | `{{ item.old }}` | `{{ item.new }}` | {{ item.impact | replace("|", "\\|") }} |
 {% else %}
-| - | 无 | - | - | - |
+| - | - | 无 | - | - | 未发现类/接口/配置级差异 |
 {% endfor %}
 
-### 3.3 同名不同
+{% if report.summary.only_old + report.summary.only_new + report.summary.changed > report.key_differences | length %}
+> 另有 {{ report.summary.only_old + report.summary.only_new + report.summary.changed - report.key_differences | length }} 项方法、常量或边缘类差异未展开，见附录或 `flow-compare.json`。
+{% endif %}
 
-| 类型 | 名称 | 旧位置 | 新位置 | 差异 |
-|---|---|---|---|---|
-{% for item in report.diff.changed %}
-| {{ item.kind }} | {{ item.name }} | `{{ item.old_file }}:{{ item.old_line }}` | `{{ item.new_file }}:{{ item.new_line }}` | {{ item.note }}：{{ item.old_value }} → {{ item.new_value }} |
-{% else %}
-| - | 无 | - | - | - |
-{% endfor %}
+## 三、共享依赖与并存风险
 
-## 四、共享依赖与并存风险
+> 只列可能产生并存风险的表、配置、跨流程依赖、MQ、任务和出口。实体、DTO、工具类等合理复用只计数，不逐条列出。
 
-共享依赖是新旧流程并存期间最容易互相影响的部分，优先核对。
-
-| 类型 | 名称 | 风险 | 旧流程证据 | 新流程证据 | 说明 |
+| 风险 | 类型 | 名称 | 旧流程证据 | 新流程证据 | 影响与建议 |
 |---|---|---|---|---|---|
 {% for item in report.shared_dependencies %}
-| {{ item.kind }} | {{ item.name }} | {{ item.risk }} | `{{ item.old_evidence or "-" }}` | `{{ item.new_evidence or "-" }}` | {{ item.note }} |
+| {{ item.risk }} | {{ item.kind }} | {{ item.name }} | `{{ item.old_evidence or "-" }}` | `{{ item.new_evidence or "-" }}` | {{ item.impact }}；{{ item.action }} |
 {% else %}
-| - | 未发现共享依赖 | - | - | - | - |
+| - | - | 未发现需要重点隔离的共享依赖 | - | - | - |
 {% endfor %}
 
-## 五、维度对比
-
-| 维度 | 旧流程 | 新流程 | 仅旧有 | 仅新有 | 摘要 |
-|---|---|---|---|---|---|
-{% for item in report.dimensions %}
-| {{ item.name }} | {{ item.old | join("、") or "-" }} | {{ item.new | join("、") or "-" }} | {{ item.only_old | join("、") or "-" }} | {{ item.only_new | join("、") or "-" }} | {{ item.summary }} |
-{% else %}
-| - | - | - | - | - | 未配置对比维度 |
-{% endfor %}
-
-{% for item in report.dimensions %}
-### {{ loop.index }}. {{ item.name }}
-
-- 结论：{{ item.conclusion }}
-- 是否需人工确认：{{ "是" if item.needs_confirm else "否" }}
-{% if item.common %}
-- 两侧共有：{{ item.common | join("、") }}
+{% if report.summary.shared_benign %}
+> 另有 {{ report.summary.shared_benign }} 项合理复用未展开：{% for key, value in report.benign_shared.items() %}{{ key }} {{ value }} 项{% if not loop.last %}、{% endif %}{% endfor %}。
 {% endif %}
+
+## 四、关键维度对比
+
+| 维度 | 旧流程 | 新流程 | 差异 | 评价 |
+|---|---|---|---|---|
+{% for item in report.dimensions %}
+| {{ item.name }} | {{ item.old }} | {{ item.new }} | {{ item.difference }} | {{ item.assessment }} |
+{% else %}
+| - | - | - | - | 未配置对比维度 |
 {% endfor %}
 
-## 六、流程图对比
+{% if report.summary.skipped_dimensions %}
+> 未识别到结构证据的维度：{{ report.summary.skipped_dimensions | join("、") }}。这些维度需要人工确认，不在报告中重复空结论。
+{% endif %}
 
-> 图为基于类引用、字段注入和表/出口符号生成的粗粒度链路，反射、AOP、动态路由无法还原。
+## 五、主流程图对比
 
-### 6.1 旧流程链路（{{ report.graphs.old.nodes }} 节点 / {{ report.graphs.old.edges }} 条边）
+> 只保留从入口可达的主链路，已过滤报文、工具、常量和边缘类。反射、AOP、动态路由无法还原。
+
+### 5.1 旧流程主链路（{{ report.graphs.old.nodes }} 节点 / {{ report.graphs.old.edges }} 条边）
 
 ```mermaid
 {{ report.graphs.old.mermaid }}
 ```
 
-### 6.2 新流程链路（{{ report.graphs.new.nodes }} 节点 / {{ report.graphs.new.edges }} 条边）
+{% if report.graphs.old.omitted %}
+> 旧流程另有 {{ report.graphs.old.omitted }} 个边缘类未展示。
+{% endif %}
+
+### 5.2 新流程主链路（{{ report.graphs.new.nodes }} 节点 / {{ report.graphs.new.edges }} 条边）
 
 ```mermaid
 {{ report.graphs.new.mermaid }}
 ```
 
-### 6.3 共享依赖（{{ report.graphs.shared.nodes }} 节点 / {{ report.graphs.shared.edges }} 条边）
+{% if report.graphs.new.omitted %}
+> 新流程另有 {{ report.graphs.new.omitted }} 个边缘类未展示。
+{% endif %}
 
-```mermaid
-{{ report.graphs.shared.mermaid }}
-```
+## 六、问题与优化清单
+
+| 编号 | 级别 | 事项 | 位置 | 影响 | 建议 |
+|---|---|---|---|---|---|
+{% for item in report.issues %}
+| {{ item.id }} | {{ item.level }} | {{ item.item }} | `{{ item.location }}` | {{ item.impact }} | {{ item.action }} |
+{% else %}
+| - | - | 未发现需要优先处理的结构问题 | - | - | - |
+{% endfor %}
 
 ## 七、回归与验证建议
 
@@ -137,10 +128,37 @@
 - **{{ item.item }}**：{{ item.reason }}
 {% endfor %}
 
-## 九、附录
+{% if report.detail == "full" %}
+## 附录：完整清单
+
+### A.1 仅旧流程存在
+
+| 类型 | 名称 | 角色 | 位置 |
+|---|---|---|---|
+{% for item in report.diff.only_old %}
+| {{ item.kind }} | {{ item.name }} | {{ item.role }} | `{{ item.file }}:{{ item.line }}` |
+{% endfor %}
+
+### A.2 仅新流程存在
+
+| 类型 | 名称 | 角色 | 位置 |
+|---|---|---|---|
+{% for item in report.diff.only_new %}
+| {{ item.kind }} | {{ item.name }} | {{ item.role }} | `{{ item.file }}:{{ item.line }}` |
+{% endfor %}
+
+### A.3 同名不同
+
+| 类型 | 名称 | 旧值 | 新值 |
+|---|---|---|---|
+{% for item in report.diff.changed %}
+| {{ item.kind }} | {{ item.name }} | {{ item.old_value }} | {{ item.new_value }} |
+{% endfor %}
+{% endif %}
+
+---
 
 - flow.yaml：`{{ report.meta.flow_file or "-" }}`
-- 代码快照：{{ report.meta.head_ref }}（{{ report.meta.head_sha[:8] or "-" }}），分支 {{ report.meta.branch or "-" }}
-- 生成时间：{{ report.meta.generated_at }}
 - 生成工具：hx-impact-analysis {{ report.meta.skill_version }}
 - 模板版本：{{ report.meta.template_version }}
+- 生成时间：{{ report.meta.generated_at }}
