@@ -5,7 +5,7 @@ rules:
     severity: high
     category: 金额精度
     applies_to: [".java"]
-    scope: method
+    scope: auto
     pattern: '(?i)\b(?:double|float)\s+\w*(?:amount|amt|money|price|balance|fee|interest|rate)\w*\b'
     message: 金额、费率、利息等字段使用二进制浮点类型，无法精确表示十进制小数。
     impact: 累加、分摊、计息时产生精度误差，可能导致账务不平或对账差异。
@@ -22,7 +22,7 @@ rules:
     pattern: '(?i)\b\w*(?:amount|amt|money|balance|fee)\w*\s*(?:==|!=)\s*(?!null\b)|(?:==|!=)\s*(?!null\b)\w*(?:amount|amt|money|balance|fee)\w*'
     message: BigDecimal 的 == 比较的是对象引用，不是金额数值。
     impact: 金额相等判断失效，可能重复记账、漏记账或跳过校验。
-    suggestion: 使用 compareTo 判断数值相等，或用 Objects.equals 处理可空对象。
+    suggestion: "使用 compareTo 判断数值相等；可空对象先判空，例如 a == null ? b == null : a.compareTo(b) == 0。Objects.equals 仍会比较 scale，不适用于金额。"
     confidence: high
     enabled: true
 
@@ -60,8 +60,8 @@ rules:
     applies_to: [".java"]
     scope: method
     pattern: '\.setScale\s*\(\s*\d+\s*\)'
-    message: setScale 只指定精度时默认使用不可预期的舍入行为，且可能抛异常。
-    impact: 不同 JDK 或数据下金额尾差处理不一致。
+    message: setScale 只指定精度时使用 RoundingMode.UNNECESSARY，需要舍入时会直接抛 ArithmeticException，不是静默产生尾差。
+    impact: 金额尾数不为 0 时交易或对账流程异常中断。
     suggestion: 显式指定 RoundingMode，例如 HALF_UP 或项目统一规则。
     confidence: high
     enabled: true
@@ -104,3 +104,30 @@ rules:
     suggestion: 使用 BigDecimal 的 intValueExact/longValueExact，或先明确舍入再转换。
     confidence: medium
     enabled: true
+
+  - id: BM-009
+    title: 金额使用浮点解析或浮点读取
+    severity: medium
+    category: 金额精度
+    applies_to: [".java"]
+    scope: auto
+    pattern: '(?i)(?:Double\.parseDouble|Float\.parseFloat|\.getDouble\s*\(|\.getFloat\s*\()'
+    message: 通过 parseDouble/getDouble 等读取金额，会把二进制浮点误差带入后续计算。
+    impact: 入库、累加、对账出现尾差。
+    suggestion: 统一用字符串或 BigDecimal 读取，例如 rs.getBigDecimal("amount")、new BigDecimal(text)。
+    confidence: medium
+    enabled: true
+
+  - id: BM-010
+    title: BigDecimal 金额转换为基础类型
+    severity: medium
+    category: 金额精度
+    applies_to: [".java"]
+    scope: auto
+    pattern: '(?i)\w*(?:amount|amt|money|balance|fee|price)\w*\.(?:intValue|longValue|doubleValue|floatValue)\s*\(\s*\)'
+    message: 金额调用 intValue/longValue/doubleValue 会截断或转回浮点，丢失精度。
+    impact: 分账、对账出现尾差，doubleValue 还会重新引入浮点误差。
+    suggestion: 使用 intValueExact/longValueExact 并先定义舍入规则，或保持 BigDecimal 计算。
+    confidence: medium
+    enabled: true
+

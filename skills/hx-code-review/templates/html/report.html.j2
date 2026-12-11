@@ -35,9 +35,11 @@
 
   <nav class="toc">
     <a href="#scope">评审范围</a>
+    <a href="#changes">改动说明</a>
     <a href="#findings">问题清单</a>
     <a href="#impact">影响面</a>
     <a href="#coverage">未覆盖与检查项</a>
+    <a href="#rule-hints">其他建议</a>
     <a href="#appendix">附录</a>
   </nav>
 
@@ -59,6 +61,32 @@
     {% if meta.notes %}
       <h3>说明</h3>
       {% for note in meta.notes %}<p class="note">{{ note }}</p>{% endfor %}
+    {% endif %}
+  </section>
+
+  <section id="changes">
+    <h2>改动说明</h2>
+    {% if change_summary %}
+      <p>{{ change_summary.summary }}</p>
+      {% if change_summary["items"] %}
+      <table>
+        <thead><tr><th>模块</th><th>文件/方法</th><th>改动</th><th>旧行为</th><th>新行为</th><th>风险点</th></tr></thead>
+        <tbody>
+          {% for item in change_summary["items"] %}
+          <tr>
+            <td>{{ item.module }}</td>
+            <td class="location">{{ item.file }}{% if item.method %}#{{ item.method }}{% endif %}</td>
+            <td>{{ item.change }}</td>
+            <td>{{ item.before or "-" }}</td>
+            <td>{{ item.after or "-" }}</td>
+            <td>{{ item.risk or "-" }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+    {% else %}
+      <div class="empty">本次为全库扫描，不生成改动说明。</div>
     {% endif %}
   </section>
 
@@ -197,6 +225,42 @@
         {% endfor %}
       </tbody>
     </table>
+  </section>
+
+  <section id="rule-hints">
+    <h2>其他建议</h2>
+    {% if rule_hints or secondary_findings %}
+    <p class="note">以下内容不计入问题总数：规则线索来自启发式规则（需要类型/上下文确认）；次要问题为低危、低置信或非 bug/安全类建议。</p>
+    <table>
+      <thead><tr><th>ID</th><th>来源</th><th>级别</th><th>类别</th><th>位置</th><th>问题</th><th>建议</th></tr></thead>
+      <tbody>
+        {% for f in rule_hints %}
+        <tr>
+          <td>{{ f.id }}</td>
+          <td>规则线索</td>
+          <td><span class="badge sev-{{ f.severity }}">{{ f.severity|severity_label }}</span></td>
+          <td>{{ f.category }}</td>
+          <td class="location">{{ f.file }}:{{ f.line }}</td>
+          <td>{{ f.issue }}</td>
+          <td>{{ f.suggestion }}</td>
+        </tr>
+        {% endfor %}
+        {% for f in secondary_findings %}
+        <tr>
+          <td>{{ f.id }}</td>
+          <td>次要问题</td>
+          <td><span class="badge sev-{{ f.severity }}">{{ f.severity|severity_label }}</span></td>
+          <td>{{ f.category }}</td>
+          <td class="location">{{ f.file }}:{{ f.line }}</td>
+          <td>{{ f.issue }}</td>
+          <td>{{ f.suggestion }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="empty">无其他建议。</div>
+    {% endif %}
   </section>
 
   <section id="appendix">

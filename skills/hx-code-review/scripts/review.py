@@ -6,6 +6,7 @@ import argparse
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 from common import (
     DEFAULT_EXCLUDES,
@@ -13,21 +14,26 @@ from common import (
     SKILL_VERSION,
     TEMPLATE_VERSION,
     SkillError,
+    apply_ai_verdicts,
+    build_change_summary,
     build_checklist,
     clean_findings,
     compute_summary,
     default_uncovered,
     load_json,
+    normalize_change_summary,
     now_iso,
     read_skill_meta,
+    reid,
     resolve_introduced_by_blame,
+    split_by_focus,
     validate_report,
     write_json,
 )
 from cache import FileCache
 from collect_diff import collect, collect_full
 from preflight import preflight
-from rule_engine import load_rules, rules_fingerprint, scan
+from rule_engine import load_rules, parse_java_methods, rules_cache_key, scan
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 
@@ -47,13 +53,13 @@ def _parse_formats(raw: str) -> list[str]:
     return result or ["md", "xlsx", "html"]
 
 
-def _load_ai_payload(path: str | None) -> tuple[list, list, list, list, str | None]:
+def _load_ai_payload(path: str | None) -> tuple[list, list, list, list, Any, str | None]:
     if not path:
-        return [], [], [], [], None
+        return [], [], [], [], None, None
 
     payload = load_json(Path(path).expanduser().resolve())
     if isinstance(payload, list):
-        return payload, [], [], [], None
+        return payload, [], [], [], None, None
     if not isinstance(payload, dict):
         raise SkillError("ai-findings 必须是数组，或包含 findings 的对象")
 
@@ -62,6 +68,7 @@ def _load_ai_payload(path: str | None) -> tuple[list, list, list, list, str | No
         payload.get("impact", []) or [],
         payload.get("uncovered", []) or [],
         payload.get("checklist", []) or [],
+        payload.get("changes"),
         str(payload.get("notes")) if payload.get("notes") else None,
     )
 
@@ -99,6 +106,48 @@ def _uncovered_items(raw: list) -> list[dict]:
     return result
 
 
+def _anchor_method_findings(
+    repo: Path,
+    findings: list[dict[str, Any]],
+    context: dict[str, Any],
+) -> None:
+    """方法级问题锚在未变更的签名行时，改用方法内第一个新增行做 blame。"""
+    added_by_file: dict[str, set[int]] = {}
+    for entry in context.get("files") or []:
+        added = {int(line) for line in entry.get("added_lines") or []}
+        if added:
+            added_by_file[str(entry.get("path"))] = added
+
+    methods_by_file: dict[str, list[dict[str, Any]]] = {}
+    for path in added_by_file:
+        if not path.endswith(".java"):
+            continue
+        try:
+            source = (repo / path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        methods_by_file[path] = parse_java_methods(source.splitlines())
+
+    for item in findings:
+        path = str(item.get("file") or "")
+        added = added_by_file.get(path)
+        methods = methods_by_file.get(path)
+        line = int(item.get("line") or 0)
+        if not added or not methods or line in added:
+            continue
+        for method in methods:
+            start = int(method.get("start_line") or 0)
+            end = int(method.get("end_line") or 0)
+            decl = int(method.get("decl_line") or start)
+            # 只有方法签名/注解行才锚定到方法内首个新增行；方法体里的未变更行仍按历史处理
+            if not start <= line <= decl:
+                continue
+            inside = [candidate for candidate in added if start <= candidate <= end]
+            if inside:
+                item["blame_line"] = min(inside)
+            break
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="hx-code-review：基于分支 diff 的代码评审")
     parser.add_argument("--repo", default=".", help="代码仓库目录")
@@ -119,12 +168,22 @@ def main() -> int:
     parser.add_argument("--keep-going", action="store_true", help="单文件/单阶段失败时继续")
     parser.add_argument("--fail-fast", action="store_true", help="遇到错误立即终止")
     parser.add_argument("--exclude", action="append", default=[], help="额外排除路径")
+    parser.add_argument(
+        "--rules-profile",
+        choices=["ai-first", "strict", "off"],
+        default="ai-first",
+        help="规则档位：ai-first=只跑确定性规则（默认）；strict=全部规则；off=只做 AI 语义评审",
+    )
+    parser.add_argument("--enable-rules", default="", help="强制启用的规则 ID，逗号分隔")
+    parser.add_argument("--disable-rules", default="", help="强制关闭的规则 ID，逗号分隔")
     args = parser.parse_args()
 
     repo = Path(args.repo).expanduser().resolve()
     out_dir = Path(args.out).expanduser().resolve()
     formats = _parse_formats(args.formats)
     excludes = [*DEFAULT_EXCLUDES, *args.exclude]
+    enable_rules = [item.strip() for item in args.enable_rules.split(",") if item.strip()]
+    disable_rules = [item.strip() for item in args.disable_rules.split(",") if item.strip()]
 
     if args.since and args.scope != "full":
         print("[ERROR] --since 只能与 --scope full 一起使用", file=sys.stderr)
@@ -149,7 +208,9 @@ def main() -> int:
         mark("preflight")
 
         skill_meta = read_skill_meta(SKILL_DIR)
-        automated, manual = load_rules(SKILL_DIR / "rules")
+        automated, manual = load_rules(
+            SKILL_DIR / "rules", args.rules_profile, enable_rules, disable_rules
+        )
         if args.scope == "full":
             extensions = sorted(
                 {
@@ -158,6 +219,9 @@ def main() -> int:
                     for ext in (rule.get("applies_to") or [".java"])
                 }
             )
+            if not extensions:
+                # off 档位没有规则可提供扩展名，全库收集仍需覆盖源码与配置
+                extensions = [".java", ".xml", ".yml", ".yaml", ".properties"]
             context = collect_full(
                 repo,
                 checks["head_ref"],
@@ -193,8 +257,15 @@ def main() -> int:
                 stats_out=code_stats,
                 errors_out=scan_errors,
                 cache=cache,
-                rules_hash=rules_fingerprint(rules_dir) if cache else "",
+                rules_hash=rules_cache_key(
+                    rules_dir, args.rules_profile, enable_rules, disable_rules
+                )
+                if cache
+                else "",
                 incremental_paths=set(changed_paths) if changed_paths is not None else None,
+                profile=args.rules_profile,
+                enable_rules=enable_rules,
+                disable_rules=disable_rules,
             )
         except Exception as exc:
             if args.fail_fast:
@@ -208,13 +279,27 @@ def main() -> int:
             suppressed = len(pending)
             rule_findings = [item for item in rule_findings if not item.get("needs_context")]
 
-        ai_raw, ai_impact_raw, ai_uncovered_raw, ai_checklist_raw, ai_note = _load_ai_payload(
-            args.ai_findings
+        # 启发式规则（hint）命中只作排查线索，放附录，不计入问题总数
+        rule_hints = [item for item in rule_findings if item.get("rule_mode") == "hint"]
+        rule_findings = [item for item in rule_findings if item.get("rule_mode") != "hint"]
+        for index, item in enumerate(rule_hints, start=1):
+            item["id"] = f"H-{index:02d}"
+
+        ai_raw, ai_impact_raw, ai_uncovered_raw, ai_checklist_raw, ai_changes_raw, ai_note = (
+            _load_ai_payload(args.ai_findings)
         )
         ai_findings, invalid_ai = clean_findings(ai_raw, "ai")
+        ai_confirmed = 0
+        ai_refuted = 0
+        if args.ai_findings:
+            rule_findings, ai_confirmed, ai_refuted = apply_ai_verdicts(
+                rule_findings, ai_findings
+            )
         # SEC-031 已覆盖“异常信息返回前端”，避免 AI 对同一文件重复报一次。
         sec031_files = {
-            item.get("file") for item in rule_findings if item.get("rule_id") == "SEC-031"
+            item.get("file")
+            for item in rule_findings + rule_hints
+            if item.get("rule_id") == "SEC-031"
         }
         if sec031_files:
             ai_findings = [
@@ -236,15 +321,64 @@ def main() -> int:
             for finding in findings:
                 finding["introduced_by_change"] = False
         else:
+            _anchor_method_findings(repo, findings, context)
             history = resolve_introduced_by_blame(
                 repo,
                 checks["head_commit"] or checks["head_ref"],
                 context["merge_base"],
                 findings,
             )
+        dropped_historical = 0
+        if args.scope == "diff":
+            kept = [item for item in findings if item.get("introduced_by_change") is not False]
+            dropped_historical = len(findings) - len(kept)
+            findings = kept
+
+        primary, secondary = split_by_focus(findings, args.scope)
+        reid(primary, "P")
+        reid(secondary, "S")
+        findings = primary
         summary = compute_summary(findings, strict=args.strict)
 
+        change_summary: dict[str, Any] = {}
+        if args.scope == "diff":
+            change_summary = normalize_change_summary(ai_changes_raw) or build_change_summary(context)
+            if not change_summary.get("summary"):
+                change_summary["summary"] = build_change_summary(context)["summary"]
+
         notes = list(checks["warnings"]) + list(context.get("warnings") or [])
+        profile_label = {
+            "ai-first": "ai-first（只跑确定性规则，启发式规则默认关闭）",
+            "strict": "strict（全部规则启用）",
+            "off": "off（不做模式规则检查）",
+        }[args.rules_profile]
+        notes.append(f"规则档位：{profile_label}")
+        if enable_rules:
+            notes.append("定向启用规则：" + "、".join(enable_rules))
+        if disable_rules:
+            notes.append("定向关闭规则：" + "、".join(disable_rules))
+        if rule_hints:
+            notes.append(
+                f"启发式规则线索 {len(rule_hints)} 条，仅作排查参考，见报告附录，不计入问题总数"
+            )
+        if args.ai_findings and (ai_confirmed or ai_refuted):
+            notes.append(
+                f"AI 复核规则命中：确认 {ai_confirmed} 条，判定误报 {ai_refuted} 条（已移除）"
+            )
+        if dropped_historical:
+            notes.append(
+                f"diff 模式只保留本次增量，已排除 {dropped_historical} 条历史遗留问题"
+            )
+        if secondary:
+            notes.append(
+                f"{len(secondary)} 条非重点问题（低危/低置信或非 bug 安全类）见附录“其他建议”，"
+                "不计入问题总数"
+            )
+        if change_summary:
+            notes.append(
+                "改动说明来源："
+                + ("AI 语义评审" if change_summary.get("source") == "ai" else "git diff 统计")
+            )
         if args.scope == "full":
             since_note = f"；增量基线 {args.since}，未变更文件命中缓存" if args.since else ""
             notes.append(
@@ -252,6 +386,7 @@ def main() -> int:
                 "未按 diff 做增量归属，全部问题按存量处理；"
                 f"单个规则最多输出 20 条，避免同类问题刷屏{since_note}"
             )
+            notes.append("全库扫描正文只展示 bug 与安全类问题，规范、性能、配置建议见附录")
         elif history and history["resolved"]:
             notes.append(
                 "历史缺陷判定：按 git blame 定位行所属提交，"
@@ -324,6 +459,9 @@ def main() -> int:
             "summary": summary,
             "stats": code_stats,
             "findings": findings,
+            "rule_hints": rule_hints,
+            "secondary_findings": secondary,
+            "change_summary": change_summary,
             "impact": _impact_items(ai_impact_raw),
             "uncovered": uncovered,
             "checklist": checklist,
@@ -373,7 +511,11 @@ def main() -> int:
             "head_ref": checks["head_ref"],
             "merge_base": context["merge_base"],
             "scan_scope": args.scope,
+            "rules_profile": args.rules_profile,
             "summary": summary,
+            "secondary_findings": len(secondary),
+            "rule_hints": len(rule_hints),
+            "historical_excluded": dropped_historical,
             "stats": code_stats,
             "errors": scan_errors,
             "warnings": notes,
@@ -387,12 +529,20 @@ def main() -> int:
         print(
             f"问题：{summary['total']} 条（高 {summary['high']} / 中 {summary['medium']} / 低 {summary['low']}）"
         )
+        if dropped_historical:
+            print(f"已排除历史遗留：{dropped_historical} 条（diff 模式只保留本次增量）")
+        if secondary:
+            print(f"其他建议：{len(secondary)} 条（见附录，未计入问题总数）")
+        if ai_refuted:
+            print(f"AI 复核移除误报：{ai_refuted} 条规则命中")
         print(
             f"范围：Java 文件 {code_stats['java_files']} / 类 {code_stats['classes']}，"
             f"SQL 文件 {code_stats['sql_files']} / 语句 {code_stats['sql_statements']}，"
             f"配置 {code_stats['config_files']}，代码 {code_stats['lines']} 行"
         )
         print(f"输出目录：{out_dir}")
+        if rule_hints:
+            print(f"规则线索：{len(rule_hints)} 条（见报告附录，未计入问题总数）")
         for path in manifest["outputs"]:
             print(f"  - {path}")
         for error in render_errors:

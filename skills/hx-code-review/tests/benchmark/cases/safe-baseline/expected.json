@@ -1,0 +1,6 @@
+{
+  "name": "安全写法基线（不应报出确定性缺陷）",
+  "source": "自建负例：compareTo、显式舍入、#{}、long/String 比较",
+  "expect_no_rule_findings": true,
+  "issues": []
+}

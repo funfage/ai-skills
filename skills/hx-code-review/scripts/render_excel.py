@@ -238,6 +238,81 @@ def _key_findings(ws, report: dict, style: dict) -> None:
     ws.sheet_properties.tabColor = style.get("tab_colors", {}).get("key", "ED7D31")
 
 
+def _rule_hints(ws, report: dict, style: dict) -> None:
+    columns = style.get("problem_columns", [])
+    hints = report.get("rule_hints", [])
+    rows = _problem_rows(hints, columns)
+    if not rows:
+        rows = [["-"] * len(columns)]
+        rows[0][0] = "无启发式规则线索"
+
+    _write_table(ws, 1, columns, rows, style)
+
+    severity_col = _column_map(columns).get("severity_label")
+    if severity_col:
+        for row in range(2, len(hints) + 2):
+            color = style.get("severity_colors", {}).get(hints[row - 2].get("severity"))
+            if color:
+                ws[f"{severity_col}{row}"].fill = PatternFill("solid", fgColor=color)
+
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{max(1, len(hints) + 1)}"
+    ws.print_title_rows = "1:1"
+    ws.sheet_properties.tabColor = style.get("tab_colors", {}).get("hints", "BFBFBF")
+
+
+def _changes(ws, report: dict, style: dict) -> None:
+    change = report.get("change_summary") or {}
+    ws.cell(row=1, column=1, value="改动说明").font = Font(
+        name=style.get("font"), bold=True, size=12, color="1F4E79"
+    )
+    ws.cell(row=2, column=1, value=_safe(change.get("summary") or "本次为全库扫描，不生成改动说明。"))
+    ws.merge_cells("A2:D2")
+    ws.cell(row=2, column=1).alignment = Alignment(wrap_text=True, vertical="top")
+    ws.row_dimensions[2].height = 28
+
+    columns = [
+        {"key": "module", "header": "模块", "width": 16},
+        {"key": "file", "header": "文件", "width": 44, "wrap": True},
+        {"key": "method", "header": "方法", "width": 20, "wrap": True},
+        {"key": "change", "header": "改动", "width": 22, "wrap": True},
+        {"key": "before", "header": "旧行为", "width": 32, "wrap": True},
+        {"key": "after", "header": "新行为", "width": 32, "wrap": True},
+        {"key": "risk", "header": "风险点", "width": 32, "wrap": True},
+    ]
+    rows = [
+        [
+            item.get("module", ""),
+            item.get("file", ""),
+            item.get("method", ""),
+            item.get("change", ""),
+            item.get("before", ""),
+            item.get("after", ""),
+            item.get("risk", ""),
+        ]
+        for item in change.get("items") or []
+    ]
+    if not rows:
+        rows = [["-"] * len(columns)]
+    _write_table(ws, 4, columns, rows, style)
+    ws.freeze_panes = "A5"
+    ws.sheet_properties.tabColor = style.get("tab_colors", {}).get("changes", "2E75B6")
+
+
+def _secondary(ws, report: dict, style: dict) -> None:
+    columns = style.get("problem_columns", [])
+    items = report.get("secondary_findings", [])
+    rows = _problem_rows(items, columns)
+    if not rows:
+        rows = [["-"] * len(columns)]
+        rows[0][0] = "无次要问题"
+    _write_table(ws, 1, columns, rows, style)
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{max(1, len(items) + 1)}"
+    ws.print_title_rows = "1:1"
+    ws.sheet_properties.tabColor = style.get("tab_colors", {}).get("hints", "BFBFBF")
+
+
 def _impact(ws, report: dict, style: dict) -> None:
     columns = [
         {"key": "type", "header": "类型", "width": 14},
@@ -320,8 +395,11 @@ def render(report: dict, templates_dir: Path, out_path: Path) -> Path:
     ws.title = "概览"
     _overview(ws, report, style)
 
+    _changes(wb.create_sheet("改动说明"), report, style)
     _problems(wb.create_sheet("问题清单"), report, style)
     _key_findings(wb.create_sheet("重点问题"), report, style)
+    _rule_hints(wb.create_sheet("规则线索"), report, style)
+    _secondary(wb.create_sheet("其他建议"), report, style)
     _impact(wb.create_sheet("影响面"), report, style)
     _coverage(wb.create_sheet("未覆盖与检查项"), report, style)
 

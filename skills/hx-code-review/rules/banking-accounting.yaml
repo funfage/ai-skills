@@ -25,7 +25,7 @@ rules:
     scope: method
     method_name: '(?i)(transfer|posting|settle|repay|recon|voucher|ledger)'
     method_annotations_absent: ["RestController", "Controller"]
-    pattern: '(?:insert|save)\w*\s*\('
+    pattern: '(?:insert|save|update)\w*\s*\('
     absent_pattern: '(?i)(idempot|requestId|bizNo|serialNo|txnNo|unique|lock)'
     message: 账务类方法执行写操作，但方法内没有看到幂等键、唯一约束或锁。
     impact: 重复请求、消息重投或人工重试可能造成重复记账。
@@ -118,3 +118,19 @@ rules:
     suggestion: 优先批量写入；无法批量时明确分片、事务边界、断点续跑和补偿机制。
     confidence: medium
     enabled: true
+
+  - id: BA-009
+    title: Mapper 更新余额为内存计算值
+    severity: high
+    category: 账务一致性
+    applies_to: [".java"]
+    scope: method
+    multiline: true
+    dotall: true
+    pattern: '(?i)update(?:Balance|Amount|Available|Credit|Debit)\w*\s*\([^;]{0,300}?\.get(?:Balance|Amount|Available|Credit|Debit)\s*\(\s*\)'
+    message: 余额通过“先读取、在内存中加减、再 update 写回”的方式更新，并发下会互相覆盖。
+    impact: 并发扣款、退款或转账时余额被覆盖，造成透支或账实不符。
+    suggestion: 改为数据库原子更新（balance = balance - ?）并校验影响行数，或使用乐观锁/行锁。
+    confidence: medium
+    enabled: true
+

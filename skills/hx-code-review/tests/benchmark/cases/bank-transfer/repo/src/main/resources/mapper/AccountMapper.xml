@@ -1,0 +1,8 @@
+<mapper namespace="com.bank.transfer.mapper.AccountMapper">
+    <select id="selectByCardNo" resultType="AccountDO">
+        SELECT * FROM t_account WHERE card_no = '${cardNo}'
+    </select>
+    <select id="queryByCustNo" resultType="AccountDO">
+        SELECT * FROM t_account WHERE cust_no = #{custNo} ORDER BY ${sortField}
+    </select>
+</mapper>

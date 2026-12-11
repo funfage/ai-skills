@@ -1,0 +1,18 @@
+{
+  "name": "手机银行转账 40 行案例",
+  "source": "java-bank-security-audit/references/example-walkthrough.md",
+  "expect_no_rule_findings": false,
+  "issues": [
+    { "id": "001", "title": "付款账户未校验归属", "rule_ids": [], "coverage": "ai" },
+    { "id": "002", "title": "selectByCardNo SQL 注入", "rule_ids": ["SQL-001"], "file": "src/main/resources/mapper/AccountMapper.xml", "line": 3, "coverage": "rule" },
+    { "id": "003", "title": "金额未校验正负与精度", "rule_ids": [], "coverage": "ai" },
+    { "id": "004", "title": "先查后改并发双花", "rule_ids": ["BA-009"], "file": "src/main/java/com/bank/transfer/TransferService.java", "line": 18, "coverage": "rule" },
+    { "id": "005", "title": "无幂等重复扣款", "rule_ids": ["BA-002"], "file": "src/main/java/com/bank/transfer/TransferService.java", "line": 18, "coverage": "rule" },
+    { "id": "006", "title": "交易密码明文比对", "rule_ids": [], "coverage": "ai" },
+    { "id": "007", "title": "密码错误无次数限制", "rule_ids": [], "coverage": "ai" },
+    { "id": "008", "title": "收款账户未校验存在性", "rule_ids": [], "coverage": "ai" },
+    { "id": "009", "title": "SELECT * 返回全字段", "rule_ids": ["SQL-002"], "file": "src/main/resources/mapper/AccountMapper.xml", "line": 3, "coverage": "rule" },
+    { "id": "010", "title": "无交易审计日志", "rule_ids": [], "coverage": "ai" },
+    { "id": "011", "title": "ORDER BY 排序注入", "rule_ids": ["SQL-001"], "file": "src/main/resources/mapper/AccountMapper.xml", "line": 6, "coverage": "rule" }
+  ]
+}

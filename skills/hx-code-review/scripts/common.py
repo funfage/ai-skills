@@ -13,7 +13,7 @@ from typing import Any, Iterable
 
 import yaml
 
-SKILL_VERSION = "1.6.0"
+SKILL_VERSION = "1.11.1"
 TEMPLATE_VERSION = "1.1.0"
 SCHEMA_VERSION = "1.0"
 
@@ -184,7 +184,7 @@ def resolve_introduced_by_blame(
     by_file: dict[str, list[dict]] = {}
     for finding in findings:
         file = str(finding.get("file") or "")
-        line = finding.get("line")
+        line = finding.get("blame_line") or finding.get("line")
         if file and isinstance(line, int) and line > 0:
             by_file.setdefault(file, []).append(finding)
 
@@ -192,7 +192,7 @@ def resolve_introduced_by_blame(
     for file, items in by_file.items():
         mapping = _blame_line_commits(repo, head_commit, file)
         for item in items:
-            commit = mapping.get(int(item["line"]))
+            commit = mapping.get(int(item.get("blame_line") or item["line"]))
             if not commit:
                 item["introduced_source"] = "unresolved"
                 stats["unresolved"] += 1
@@ -393,6 +393,10 @@ def normalize_finding(raw: dict[str, Any], source: str) -> dict[str, Any] | None
     except (TypeError, ValueError):
         line = 0
 
+    verdict = str(raw.get("verdict") or "").strip().lower()
+    if verdict == "false_positive" and not suggestion:
+        suggestion = "规则误报，无需处理"
+
     if not file or not issue or not suggestion or line <= 0:
         return None
 
@@ -422,6 +426,7 @@ def normalize_finding(raw: dict[str, Any], source: str) -> dict[str, Any] | None
         "status": str(raw.get("status") or "待确认"),
         "introduced_by_change": bool(introduced),
         "rule_id": str(raw.get("rule_id") or ""),
+        "verdict": verdict,
         "source": str(raw.get("source") or source),
     }
 
@@ -449,6 +454,52 @@ def _score(finding: dict[str, Any]) -> tuple[int, int, int]:
         len(finding.get("evidence", "")) + len(finding.get("suggestion", "")),
         1 if finding.get("introduced_by_change") else 0,
     )
+
+
+def apply_ai_verdicts(
+    rule_findings: list[dict[str, Any]],
+    ai_findings: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int, int]:
+    """用 AI 复核结果收敛规则命中：refute 的移除，其余标记复核状态。
+
+    AI finding 可带 `verdict: false_positive` 表示规则误报；带 `rule_id` 时按
+    (rule_id, file, line) 精确匹配，否则按 (file, line) 匹配。
+    """
+    refuted_exact: set[tuple[str, str, int]] = set()
+    refuted_loose: set[tuple[str, int]] = set()
+    confirmed_exact: set[tuple[str, str, int]] = set()
+    confirmed_loose: set[tuple[str, int]] = set()
+    for item in ai_findings:
+        file = str(item.get("file") or "")
+        line = int(item.get("line") or 0)
+        rule_id = str(item.get("rule_id") or "")
+        if item.get("verdict") == "false_positive":
+            if rule_id:
+                refuted_exact.add((rule_id, file, line))
+            else:
+                refuted_loose.add((file, line))
+            continue
+        if rule_id:
+            confirmed_exact.add((rule_id, file, line))
+        confirmed_loose.add((file, line))
+
+    kept: list[dict[str, Any]] = []
+    confirmed = 0
+    refuted = 0
+    for item in rule_findings:
+        file = str(item.get("file") or "")
+        line = int(item.get("line") or 0)
+        rule_id = str(item.get("rule_id") or "")
+        if (rule_id, file, line) in refuted_exact or (file, line) in refuted_loose:
+            refuted += 1
+            continue
+        checked = (rule_id, file, line) in confirmed_exact or (file, line) in confirmed_loose
+        item["ai_checked"] = checked
+        if checked:
+            item["ai_verdict"] = "confirmed"
+            confirmed += 1
+        kept.append(item)
+    return kept, confirmed, refuted
 
 
 def dedupe_findings(findings: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -484,6 +535,40 @@ def dedupe_findings(findings: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
         merged[key] = winner
 
     result = list(merged.values())
+
+    # 同一位置、同一类别下规则命中与 AI 结论合并，以 AI 结论为准
+    final: list[dict[str, Any]] = []
+    location_index: dict[tuple[str, int, str], int] = {}
+    for finding in result:
+        key = (
+            finding["file"].lower(),
+            int(finding["line"]),
+            finding["category"].strip().lower(),
+        )
+        index = location_index.get(key)
+        if index is None:
+            location_index[key] = len(final)
+            final.append(finding)
+            continue
+        other = final[index]
+        sources = {finding.get("source", ""), other.get("source", "")}
+        if "rule" in sources and "ai" in sources:
+            ai_item = finding if finding.get("source") == "ai" else other
+            rule_item = other if ai_item is finding else finding
+            winner = dict(ai_item)
+            winner["rule_id"] = winner.get("rule_id") or rule_item.get("rule_id", "")
+            winner["source"] = "rule+ai"
+            winner["ai_verdict"] = "confirmed"
+            winner["ai_checked"] = True
+            if len(rule_item.get("evidence", "")) > len(winner.get("evidence", "")):
+                winner["evidence"] = rule_item["evidence"]
+            if len(rule_item.get("suggestion", "")) > len(winner.get("suggestion", "")):
+                winner["suggestion"] = rule_item["suggestion"]
+            final[index] = winner
+            continue
+        final.append(finding)
+    result = final
+
     result.sort(
         key=lambda f: (
             SEVERITY_ORDER.get(f["severity"], 9),
@@ -530,6 +615,131 @@ def compute_summary(findings: list[dict[str, Any]], strict: bool = False) -> dic
         "adopted": sum(1 for f in findings if f.get("status") in {"采纳", "已采纳"}),
         "rejected": sum(1 for f in findings if f.get("status") in {"不采纳", "已拒绝"}),
     }
+
+
+BUG_SECURITY_CATEGORIES = {
+    "正确性",
+    "异常处理",
+    "空指针异常",
+    "并发",
+    "事务",
+    "数据一致性",
+    "金额精度",
+    "SQL注入",
+    "数据安全",
+    "安全",
+    "鉴权",
+    "加解密",
+    "资源泄漏",
+    "缓存",
+}
+
+STATUS_LABEL_MAP = {"A": "新增", "M": "修改", "D": "删除", "R": "重命名"}
+
+
+def split_by_focus(
+    findings: list[dict[str, Any]],
+    mode: str,
+    diff_cap: int = 10,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """按模式拆分正文问题与次要问题。
+
+    full：正文只保留 bug 与安全相关类别，规范/性能/配置建议进次要；
+    diff：正文只保留高/中危且置信度非低的重点问题，最多 diff_cap 条。
+    """
+    primary: list[dict[str, Any]] = []
+    secondary: list[dict[str, Any]] = []
+    for finding in findings:
+        if mode == "full":
+            keep = finding.get("category") in BUG_SECURITY_CATEGORIES
+        else:
+            keep = (
+                finding.get("severity") in {"high", "medium"}
+                and finding.get("confidence") in {"high", "medium"}
+                and len(primary) < diff_cap
+            )
+        (primary if keep else secondary).append(finding)
+    return primary, secondary
+
+
+def reid(findings: list[dict[str, Any]], prefix: str) -> list[dict[str, Any]]:
+    """按当前顺序重新编号，保证正文、次要、线索各自连续。"""
+    for index, finding in enumerate(findings, start=1):
+        finding["id"] = f"{prefix}-{index:02d}"
+    return findings
+
+
+def build_change_summary(context: dict[str, Any]) -> dict[str, Any]:
+    """没有 AI 改动说明时，用变更上下文生成兜底版本。"""
+    files = context.get("files") or []
+    added = sum(len(item.get("added_lines") or []) for item in files)
+    deleted = sum(len(item.get("deleted_lines") or []) for item in files)
+    modules = sorted({str(item.get("module") or "根目录") for item in files})
+    summary = (
+        f"本次变更涉及 {len(files)} 个文件，新增 {added} 行、删除 {deleted} 行，"
+        f"分布在 {len(modules)} 个模块。"
+        if files
+        else "本次没有可评审的业务文件变更。"
+    )
+    items = []
+    for item in files[:20]:
+        status = STATUS_LABEL_MAP.get(str(item.get("status") or ""), "")
+        added_lines = len(item.get("added_lines") or [])
+        deleted_lines = len(item.get("deleted_lines") or [])
+        change = f"{status}（+{added_lines}/-{deleted_lines}）" if status else f"+{added_lines}/-{deleted_lines}"
+        items.append(
+            {
+                "module": str(item.get("module") or "根目录"),
+                "file": str(item.get("path") or ""),
+                "method": "",
+                "change": change,
+                "before": "",
+                "after": "",
+                "risk": "",
+            }
+        )
+    return {"summary": summary, "items": items, "source": "git"}
+
+
+def normalize_change_summary(raw: Any) -> dict[str, Any]:
+    """把 AI 输出的 changes 统一成 {summary, items, source}。"""
+    if not raw:
+        return {}
+    if isinstance(raw, str):
+        return {"summary": raw, "items": [], "source": "ai"}
+    if isinstance(raw, list):
+        items_raw, summary = raw, ""
+    elif isinstance(raw, dict):
+        items_raw = raw.get("items") or raw.get("changes") or []
+        summary = str(raw.get("summary") or "")
+    else:
+        return {}
+    if isinstance(items_raw, dict):
+        items_raw = [items_raw]
+    items = []
+    for item in items_raw or []:
+        if isinstance(item, str):
+            items.append({"module": "", "file": "", "change": item, "risk": ""})
+            continue
+        if not isinstance(item, dict):
+            continue
+        change = str(item.get("change") or item.get("summary") or item.get("description") or "")
+        if not change:
+            continue
+        items.append(
+            {
+                "module": str(item.get("module") or ""),
+                "file": str(item.get("file") or ""),
+                "method": str(item.get("method") or ""),
+                "change": change,
+                "before": str(item.get("before") or ""),
+                "after": str(item.get("after") or ""),
+                "risk": str(item.get("risk") or ""),
+            }
+        )
+    if not summary and not items:
+        return {}
+    return {"summary": summary, "items": items, "source": "ai"}
 
 
 def validate_report(report: dict[str, Any]) -> list[str]:

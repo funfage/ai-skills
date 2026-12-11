@@ -11,6 +11,15 @@
 | hx-code-review | 1.2.1 | hx-code-review/v1.2.1 | 2026-12-08 | java-exam 真实仓库校准，修复方法声明和 CORS 误报 |
 | hx-code-review | 1.2.2 | hx-code-review/v1.2.2 | 2026-12-08 | 金融开源仓库案例校准，修复 SQL-001 配置占位符误报 |
 | hx-code-review | 1.3.0 | hx-code-review/v1.3.0 | 2026-12-08 | 规则引擎支持多行、类型和继承关系等复杂代码模式 |
+| hx-code-review | 1.4.0 | - | 2026-12-09 | 新增银行安全规则 SEC-011~037、needs_context 线索隐藏、全库扫描与 AI 安全清单 |
+| hx-code-review | 1.5.0 | - | 2026-12-09 | 正则预编译、文件哈希缓存与 `--since` 增量、`doctor` 自检、命令失败降级与 `--keep-going` |
+| hx-code-review | 1.6.0 | - | 2026-12-09 | 新增索引、调用图、上下文裁剪、分批与 AI 缓存、耗时画像 |
+| hx-code-review | 1.7.0 | - | 2026-12-11 | 规则分 fact/hint 两档，默认 ai-first；hint 命中进附录不计入总数，支持 `--enable-rules` |
+| hx-code-review | 1.8.0 | - | 2026-12-11 | 全库聚焦 bug 与安全、diff 只报增量重点关注并新增改动说明；其他建议进附录 |
+| hx-code-review | 1.9.0 | - | 2026-12-11 | 修正金额精度规则与字段覆盖，新增 BM-009/010；AI 可复核并驳回规则命中 |
+| hx-code-review | 1.10.0 | - | 2026-12-11 | 新增银行场景基准回归与 BA-009 读改写规则，validate.sh 接入基准 |
+| hx-code-review | 1.11.0 | - | 2026-12-11 | diff 模式 AI 改动分析升级为“旧行为→新行为→破坏点”对比 |
+| hx-code-review | 1.11.1 | - | 2026-12-11 | 修复方法级问题被误判历史遗留，补充行号锚定约定 |
 | hx-impact-analysis | 0.1.0 | hx-impact-analysis/v0.1.0 | 2026-12-08 | 首版：变更符号提取、反向调用方检索、影响清单与回归范围；已完成 mall 校准 |
 | hx-impact-analysis | 0.2.0 | hx-impact-analysis/v0.2.0 | 2026-12-08 | 新增 flow-compare 模式：同仓库并存新旧流程结构对比、共享依赖与并存风险 |
 | hx-impact-analysis | 0.2.1 | hx-impact-analysis/v0.2.1 | 2026-12-08 | flow-compare 新增 Mermaid 流程图对比：旧/新链路与共享依赖图 |

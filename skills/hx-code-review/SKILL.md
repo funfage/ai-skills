@@ -1,7 +1,7 @@
 ---
 name: hx-code-review
 description: 基于 git diff 或当前分支全库扫描的 Java/Spring/MyBatis 代码评审，内置银行安全规则，输出 Markdown、Excel、HTML。
-version: 1.6.0
+version: 1.11.1
 schema_version: "1.0"
 template_version: 1.1.0
 runtime: python3
@@ -16,6 +16,16 @@ dependencies:
 ## 一句话说明
 
 对当前开发分支相对基线分支的变更做代码评审，或按 `scope=full` 对当前分支做全库扫描，输出 Markdown、Excel、HTML 三种报告。
+
+## 模式定位
+
+- `scope=full`（全库扫描）：定位是 **bug 与安全审查**。正文只保留空指针、并发、事务、数据一致性、金额精度、SQL 注入、越权/鉴权、加解密等类别；规范、日志、性能、配置建议进入附录“其他建议”，不计入问题总数。
+- `scope=diff`（分支对比）：定位是 **改动评审**。先输出改动说明（AI 的 `changes` 字段，缺省时用 git diff 统计兜底），再只列增量代码中的关键问题；高/中危且证据充分的最多 10 条进入正文，其余进附录；git blame 判定为历史遗留的直接排除，只在说明里给出数量。
+- 两种模式都以大模型判断为主，规则只负责可证明的事实；无法确认的问题不做推测性展示。
+
+规则命中复核（AI 最终判断）：上下文中带 `rule_id` 的规则命中需要复核。确认时正常输出 finding 并回填 `rule_id`；判定误报时输出 `{"verdict": "false_positive", "rule_id": "BM-002", "file": "...", "line": 12, "issue": "规则误报", "suggestion": "无需处理"}`，`review.py` 会移除对应规则命中。同一位置、同一类别下规则与 AI 结论合并时以 AI 为准，并保留 `rule_id` 便于追溯。
+
+金额精度必查：金额字段/参数是否用 `double/float`（含字段声明）、相等比较是否误用 `==`/`equals`、`divide/setScale` 是否显式舍入、是否用 `parseDouble/getDouble` 或 `intValue/longValue` 处理金额、分元换算是否统一。
 
 ## 平台执行方式
 
@@ -54,6 +64,9 @@ dependencies:
 | focus | 否 | - | 重点：transaction,null,concurrency,sql,security |
 | project_name | 否 | 仓库目录名 | 报告中的项目名 |
 | ai_findings | 否 | - | 平台模型产出的语义评审结果 JSON |
+| rules_profile | 否 | ai-first | 规则档位：`ai-first`=只跑确定性规则；`strict`=全部规则；`off`=不跑模式规则 |
+| enable_rules | 否 | - | 强制启用的规则 ID，逗号分隔，如 `BM-002,JS-004` |
+| disable_rules | 否 | - | 强制关闭的规则 ID，逗号分隔 |
 
 ## 前置检查
 
@@ -129,6 +142,27 @@ AI 缓存按“文件内容哈希 + `AI_CACHE_VERSION`”失效；修改提示�
 
 规则字段支持 `scope: method`、`method_name`、`return_type_pattern`、`param_type_pattern`、`variable_type_pattern`、`class_extends_pattern`、`class_implements_pattern`、`method_annotations_present`、`method_annotations_absent`、`multiline`、`dotall`、`min_occurrences`、`exclude_pattern`、`path_pattern`、`exclude_path_pattern`、`near_scope`、`needs_context`、`full_scan`，用于方法级、类型级、路径级和跨行模式判断。
 
+规则分两档（清单见 `rules/profiles.yaml`）：
+
+- `fact`：模式本身即可证明风险，与字段类型、调用链、环境无关，默认启用，如 mapper 里的 `${}`、Fastjson AutoType、ECB 弱加密、Actuator 全暴露；
+- `hint`：需要类型、上下文或业务判断才能成立，纯正则容易误报，`ai-first` 档位下默认关闭。例如 BM-002 只看到 `amount ==` 就按 BigDecimal 报，但字段可能是 `String` 或 `long`；JS-004 也无法确认 `==` 两侧是不是字符串。
+
+```bash
+# 默认：只跑确定性规则，bug 判断交给 AI 语义评审
+python3 scripts/review.py --repo <repo> --base <base> --head <head> --ai-findings ai-findings.json
+
+# 定向开启怀疑有问题的启发式规则
+python3 scripts/review.py --repo <repo> --rules-profile ai-first --enable-rules BM-002,JS-004 ...
+
+# 需要完整规则覆盖时
+python3 scripts/review.py --repo <repo> --rules-profile strict ...
+
+# 只做 AI 语义评审
+python3 scripts/review.py --repo <repo> --rules-profile off ...
+```
+
+`hint` 规则的命中不会进入问题清单和问题总数，而是单独输出到报告附录“规则线索”（Excel 为“规则线索”工作表），只作排查参考。切换档位、启停规则都会改变缓存 key，不会复用旧结果。
+
 全库模式默认跳过 `full_scan: false` 的规则（如依赖变更上下文的 `BA-001`），并且单个规则最多输出 20 条；`needs_context: true` 的线索在全库模式保留但标记为低置信度，diff 模式不输出。
 
 复杂模式示例：
@@ -168,6 +202,28 @@ AI 缓存按“文件内容哈希 + `AI_CACHE_VERSION`”失效；修改提示�
 
 每轮只给该层相关文件和检查清单，不给全仓库。模型输出 `ai-findings.json`，字段遵循 `schema/report.schema.json` 中的 `findings`。
 
+diff 模式额外输出 `changes`，用于报告“改动说明”；每个变更方法要给出“旧行为 → 新行为 → 风险点”，无法判断的写“无法确认”，没有破坏点写“无”。finding 的 `line` 必须指向本次新增/修改行；方法级问题（幂等、事务边界等）锚定到方法内第一个变更行，锚在未变更的签名行会被 blame 判为历史遗留而过滤。没有 AI 结果时报告用 git diff 统计兜底：
+
+```json
+{
+  "findings": [],
+  "changes": {
+    "summary": "本次改动集中在支付回调与库存扣减，新增回调验签与幂等校验",
+    "items": [
+      {
+        "module": "payment",
+        "file": "src/main/java/com/example/PayCallbackService.java",
+        "method": "handleCallback",
+        "change": "新增回调验签、金额校验和幂等键",
+        "before": "按订单号直接更新状态，未验签、未校验金额",
+        "after": "验签 + 金额一致 + 幂等键命中直接返回",
+        "risk": "历史报文缺少 sign 字段会被拒绝，需确认存量商户"
+      }
+    ]
+  }
+}
+```
+
 ### 5. 合并与渲染
 
 ```bash
@@ -183,9 +239,11 @@ python3 scripts/review.py \
 
 - 以“文件 + 行号 + 类别 + 问题”去重；
 - 同一问题同时被规则和 AI 命中时，保留证据更完整的一条；
-- 所有问题都保留在清单中；diff 模式是否本次引入由 `git blame` 按行判定：行所属提交在 merge-base 及更早为历史遗留，在 merge-base..head 之间为本次引入；全库模式全部按存量处理；
+- 模式聚焦：`full` 只有 bug 与安全类进入正文，其余进附录“其他建议”；`diff` 只保留本次增量中高/中危、置信度非低的关键问题（最多 10 条），其余进附录，均不计入问题总数；
+- diff 模式是否本次引入由 `git blame` 按行判定：行所属提交在 merge-base 及更早为历史遗留，直接排除并只在说明中计数；全库模式全部按存量处理；
 - 无法定位引入提交时沿用评审结果中的标记，并在报告“说明”中提示；
 - diff 模式下，规则标记 `needs_context: true` 的线索（如 SSRF、SpEL、上传穿越、回调验签）因缺少调用链默认不输出，只在“说明”中给出隐藏数量；`scope=full` 时保留并标为低置信度；
+- `hint` 规则命中单独进入报告附录“规则线索”，不计入问题总数和结论，避免疑似问题占据正文；只有 `fact` 规则和 AI 确认的问题进入正式清单；
 - 无法确认的内容进入 `uncovered`，不进入正式问题清单。
 
 ### 6. 输出
@@ -256,8 +314,20 @@ python3 scripts/review.py \
   --project-name java-exam
 ```
 
+## 基准回归
+
+`tests/benchmark/cases/` 存放带标准答案的银行场景，`scripts/benchmark.py` 分别用 `ai-first` 和 `strict` 跑规则，统计覆盖率与未标注命中：
+
+```bash
+python3 scripts/benchmark.py
+```
+
+- 手机银行转账 40 行案例：11 条确认缺陷，其中 5 条规则应覆盖；`strict` 要求 5/5，`ai-first` 保留 2 条确定性 SQL 注入，其余（越权、密码明文、幂等、审计）由 AI 判断；
+- 安全写法基线（`compareTo`、显式舍入、`#{}`、`long`/`String` 比较）：`ai-first` 必须 0 命中，否则返回非 0；
+- `validate.sh` 已接入该回归。
+
 ## 版本
 
-- skill：1.3.0
+- skill：1.11.1
 - schema：1.0
 - 模板：1.0.0

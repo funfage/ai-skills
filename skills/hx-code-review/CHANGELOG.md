@@ -1,5 +1,48 @@
 # Changelog
 
+## 1.11.1
+
+- diff 模式方法级问题锚定修复：finding 锚在未变更的方法签名行时，blame 改用方法内第一个新增行判定，避免“回调缺幂等”这类方法级问题被误判为历史遗留；
+- 提示词补充行号约定：finding 行号必须指向新增行，方法级问题锚定到方法内第一个变更行；
+- 修复 Markdown 报告“未覆盖与待确认”多条挤成一行的问题。
+
+## 1.11.0
+
+- diff 模式的 AI 改动分析补强为“行为对比”：要求逐个变更方法输出旧行为、新行为、破坏点（兼容性/边界/事务/并发/鉴权/SQL 语义），无法判断写“无法确认”；
+- `changes.items` 新增 `method`、`before`、`after` 字段，Markdown/HTML/Excel 的“改动说明”同步展示新旧行为和风险点；
+- 四个分层提示词更新 diff 模式约定；schema 与文档同步。
+
+## 1.10.0
+
+- 新增基准回归：`tests/benchmark/cases` 收录手机银行转账 40 行案例（11 条标准答案）与安全写法负例，`scripts/benchmark.py` 统计 `strict`/`ai-first` 的规则覆盖率和未标注命中，`validate.sh` 已接入；
+- 新增 BA-009 识别 `updateBalance` 这类“读取余额 → 内存计算 → 写回”的并发覆盖风险；BA-002 扩展识别 `update` 类账务写操作；
+- 基准结果：`strict` 覆盖规则类缺陷 5/5，`ai-first` 保留 2 条 SQL 注入；安全基线 `ai-first` 0 误报、`strict` 仅 2 条类型盲 hint 命中。
+
+## 1.9.0
+
+- 修正金额精度规则表述：BM-005 改为 `RoundingMode.UNNECESSARY`、需要舍入时抛 `ArithmeticException`；BM-002 建议去掉有歧义的 `Objects.equals`，改为判空 + `compareTo`；
+- BM-001 支持字段声明（`private double amount;` 不再漏报）；新增 BM-009 浮点解析/读取金额、BM-010 BigDecimal 金额转基础类型两条线索规则；
+- AI 复核规则命中：AI 可用 `verdict: false_positive` 配合 `rule_id/file/line` 驳回规则；同位置同类别下规则与 AI 结论合并时以 AI 为准，并保留 `rule_id`；
+- 提示词新增“金额精度”必查项与规则命中复核约定。
+
+## 1.8.0
+
+- 模式定位拆分：`scope=full` 聚焦 bug 与安全审查，正文只保留空指针、并发、事务、数据一致性、金额精度、SQL 注入、越权/鉴权等类别；规范、日志、性能、配置建议进入附录“其他建议”；
+- `scope=diff` 聚焦改动评审：只保留本次增量中高/中危且置信度非低的关键问题（最多 10 条），`git blame` 判定为历史遗留的直接排除，只在说明中计数；
+- diff 模式新增“改动说明”：优先读取 AI 输出的 `changes`（summary + items），缺失时用 git diff 的文件、增删行数和模块统计兜底；
+- 三种报告同步新增改动说明与“其他建议”附录（Excel 新增“改动说明”“其他建议”工作表）；
+- 提示词补充模式定位：全库优先 bug/安全，diff 只报增量关键问题，无法确认不作推测性展示；
+- `schema/report.schema.json` 新增 `rule_hints`、`secondary_findings`、`change_summary` 定义。
+
+## 1.7.0
+
+- 规则分级：新增 `rules/profiles.yaml`，把依赖类型/上下文判断的规则标为 `hint`（如 BM-002 金额 `==`、JS-004 字符串 `==`、SQL-002 `SELECT *`、SEC-031 异常信息外泄）；
+- 新增 `--rules-profile ai-first|strict|off`（默认 `ai-first`）：`ai-first` 只跑类型无关的确定性规则，`hint` 规则默认关闭；`strict` 复现旧行为；
+- 新增 `--enable-rules` / `--disable-rules`：按规则 ID 定向覆盖档位，便于按需开启噪声规则；
+- `hint` 规则命中不再进入问题清单，单独输出到报告附录“规则线索”，不计入问题总数，避免大量疑似问题占据正文；
+- 规则缓存 key 纳入档位与启停配置，切换档位不会误用旧缓存；
+- AI 语义评审成为 bug 判断主力：金额比较、NPE、线程安全等需要类型与上下文的判断交给模型，规则只负责可证明的事实。
+
 ## 1.6.0
 
 - 新增 `index_repo.py`：类、方法、注解、Controller 路由、调用、SQL 与配置键索引，支持 `--since` 增量；

@@ -24,7 +24,23 @@
 - 本次引入：{{ summary.introduced|default(0) }} 条
 - 历史遗留：{{ summary.historical|default(0) }} 条
 
-## 2. 评审范围
+## 2. 改动说明
+
+{% if change_summary -%}
+{{ change_summary.summary }}
+
+{% if change_summary["items"] -%}
+| 模块 | 文件/方法 | 改动 | 旧行为 | 新行为 | 风险点 |
+|---|---|---|---|---|---|
+{% for item in change_summary["items"] -%}
+| {{ item.module|md_cell }} | `{{ item.file }}`{% if item.method %}#{{ item.method }}{% endif %} | {{ item.change|md_cell }} | {{ item.before|md_cell or "-" }} | {{ item.after|md_cell or "-" }} | {{ item.risk|md_cell or "-" }} |
+{% endfor %}
+{% endif -%}
+{% else -%}
+本次为全库扫描，不生成改动说明。
+{% endif %}
+
+## 3. 评审范围
 
 | 项目 | 内容 |
 |---|---|
@@ -54,7 +70,7 @@
 {% endfor %}
 {% endif %}
 
-## 3. 结果概览
+## 4. 结果概览
 
 | 级别 | 数量 |
 |---|---:|
@@ -63,7 +79,7 @@
 | 低 | {{ summary.low }} |
 | 合计 | {{ summary.total }} |
 
-## 4. 问题清单
+## 5. 问题清单
 
 {% if findings %}
 | ID | 级别 | 类别 | 引入 | 位置 | 问题 | 建议 |
@@ -75,7 +91,7 @@
 未发现规则或 AI 语义评审问题。
 {% endif %}
 
-## 5. 重点问题
+## 6. 重点问题
 
 {% set key_findings = findings | selectattr("severity", "in", ["high", "medium"]) | list -%}
 {% if key_findings %}
@@ -110,7 +126,7 @@
 无高危/中危问题。
 {% endif %}
 
-## 6. 影响面
+## 7. 影响面
 
 {% if impact %}
 | 类型 | 对象 | 影响说明 | 置信度 | 需确认 |
@@ -122,19 +138,36 @@
 本次未提供确定的影响面数据。跨仓调用、动态调用、运行时配置等见下一节。
 {% endif %}
 
-## 7. 未覆盖与待确认
+## 8. 未覆盖与待确认
 
-{% for item in uncovered -%}
+{% for item in uncovered %}
 - **{{ item.item }}**：{{ item.reason or "未说明" }}{% if item.action %}；建议：{{ item.action }}{% endif %}
 {% endfor %}
 
-## 8. 检查项
+## 9. 检查项
 
 | 层 | 检查项 | 结果 | 说明 |
 |---|---|---|---|
 {% for item in checklist -%}
 | {{ item.layer }} | {{ item.item|md_cell }} | {{ item.result }} | {{ item.note|md_cell }} |
 {% endfor %}
+
+## 10. 附录：其他建议
+
+以下内容不计入问题总数，仅供排查参考：规则线索来自启发式规则（需要类型/上下文确认）；次要问题为低危、低置信或非 bug/安全类建议。
+
+{% if rule_hints or secondary_findings -%}
+| ID | 来源 | 级别 | 类别 | 位置 | 问题 | 建议 |
+|---|---|---|---|---|---|---|
+{% for f in rule_hints -%}
+| {{ f.id }} | 规则线索 | {{ f.severity|severity_label }} | {{ f.category|md_cell }} | `{{ f.file }}:{{ f.line }}` | {{ f.issue|md_cell }} | {{ f.suggestion|md_cell }} |
+{% endfor -%}
+{% for f in secondary_findings -%}
+| {{ f.id }} | 次要问题 | {{ f.severity|severity_label }} | {{ f.category|md_cell }} | `{{ f.file }}:{{ f.line }}` | {{ f.issue|md_cell }} | {{ f.suggestion|md_cell }} |
+{% endfor %}
+{% else -%}
+无其他建议。
+{% endif %}
 
 ## 附录
 

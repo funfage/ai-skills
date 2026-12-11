@@ -66,6 +66,38 @@
     "checklist": {
       "type": "array",
       "items": { "$ref": "#/definitions/checklist_item" }
+    },
+    "rule_hints": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/finding" }
+    },
+    "secondary_findings": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/finding" }
+    },
+    "change_summary": {
+      "type": "object",
+      "properties": {
+        "summary": { "type": "string" },
+        "source": { "type": "string", "enum": ["ai", "git"] },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "module": { "type": "string" },
+              "file": { "type": "string" },
+              "method": { "type": "string" },
+              "change": { "type": "string" },
+              "before": { "type": "string" },
+              "after": { "type": "string" },
+              "risk": { "type": "string" }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
     }
   },
   "definitions": {

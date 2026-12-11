@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from cache import FileCache
-from rule_engine import parse_java_methods, scan  # noqa: E402
+from rule_engine import load_rules, parse_java_methods, scan  # noqa: E402
 
 
 class RuleEngineTest(unittest.TestCase):
@@ -556,6 +556,120 @@ class RuleEngineTest(unittest.TestCase):
             sql_lines = [f["line"] for f in findings if f["rule_id"] == "SQL-009"]
             self.assertEqual(sql_lines, [5])
             self.assertEqual([f for f in findings if f["rule_id"] == "SQL-001"], [])
+
+    def test_accounting_rules_cover_mapper_update_balance(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/TransferService.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class TransferService {",
+                        "  public void transfer(AccountMapper mapper, Account payer) {",
+                        "    mapper.updateBalance(payer.getCardNo(), payer.getBalance().subtract(ONE));",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/TransferService.java",
+                        "added_lines": [1, 2, 3, 4, 5],
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules", profile="strict")
+            rule_ids = {f["rule_id"] for f in findings}
+            self.assertIn("BA-009", rule_ids)
+            self.assertIn("BA-002", rule_ids)
+
+    def test_money_rule_covers_field_declaration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/Wallet.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "public class Wallet {\n  private double amount;\n}\n",
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/Wallet.java",
+                        "added_lines": [1, 2, 3],
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules", profile="strict")
+            self.assertIn("BM-001", {f["rule_id"] for f in findings})
+
+    def test_ai_first_profile_skips_hint_rules(self) -> None:
+        ai_first, manual = load_rules(ROOT / "rules", "ai-first")
+        ai_ids = {rule["id"] for rule in ai_first}
+        self.assertNotIn("BM-002", ai_ids)
+        self.assertNotIn("JS-004", ai_ids)
+        self.assertNotIn("SQL-002", ai_ids)
+        self.assertIn("BM-001", ai_ids)
+        self.assertIn("SQL-001", ai_ids)
+        self.assertTrue(manual)
+
+        strict_ids = {rule["id"] for rule in load_rules(ROOT / "rules", "strict")[0]}
+        self.assertIn("BM-002", strict_ids)
+        self.assertIn("JS-004", strict_ids)
+
+    def test_enable_rules_restores_hint_rule(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            source = repo / "src/main/java/com/example/MoneyService.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "\n".join(
+                    [
+                        "public class MoneyService {",
+                        "  public void compare(BigDecimal amount, BigDecimal limit) {",
+                        "    if (amount == limit) {",
+                        "      return;",
+                        "    }",
+                        "  }",
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            context = {
+                "files": [
+                    {
+                        "path": "src/main/java/com/example/MoneyService.java",
+                        "added_lines": list(range(1, 8)),
+                    }
+                ]
+            }
+            findings = scan(repo, context, ROOT / "rules", profile="ai-first")
+            self.assertNotIn("BM-002", {f["rule_id"] for f in findings})
+
+            findings = scan(
+                repo,
+                context,
+                ROOT / "rules",
+                profile="ai-first",
+                enable_rules=["BM-002"],
+            )
+            bm002 = [f for f in findings if f["rule_id"] == "BM-002"]
+            self.assertTrue(bm002)
+            self.assertEqual(bm002[0]["rule_mode"], "hint")
+
+            findings = scan(
+                repo,
+                context,
+                ROOT / "rules",
+                profile="ai-first",
+                disable_rules=["BM-002"],
+            )
+            self.assertNotIn("BM-002", {f["rule_id"] for f in findings})
 
     def test_parser_supports_multiline_signature_and_types(self) -> None:
         lines = [

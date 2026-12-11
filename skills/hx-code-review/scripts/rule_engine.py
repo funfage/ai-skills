@@ -83,19 +83,65 @@ def _compile_rule(rule: dict[str, Any]) -> None:
         rule[f"_{field}_re"] = compiled
 
 
-def load_rules(rule_dir: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def load_hint_rules(rule_dir: Path) -> set[str]:
+    """读取 profiles.yaml 中的 hint 规则 ID；文件缺失时视为没有启发式规则。"""
+    path = rule_dir / "profiles.yaml"
+    if not path.exists():
+        return set()
+    data = load_yaml(path) or {}
+    return {str(item) for item in data.get("hint_rules") or []}
+
+
+def _rule_allowed(
+    rule: dict[str, Any],
+    profile: str,
+    enable: set[str],
+    disable: set[str],
+) -> bool:
+    rule_id = str(rule.get("id") or "")
+    if rule_id in disable:
+        return False
+    if not rule.get("enabled", True):
+        return False
+    if rule_id in enable:
+        return True
+    if profile == "off":
+        return False
+    if profile == "ai-first" and rule.get("_mode") == "hint":
+        return False
+    return True
+
+
+def load_rules(
+    rule_dir: Path,
+    profile: str = "strict",
+    enable: Iterable[str] | None = None,
+    disable: Iterable[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """加载规则。
+
+    profile: strict=全部启用；ai-first=只启用 fact 规则；off=不启用模式规则。
+    enable/disable: 按规则 ID 精确覆盖档位，manual 规则始终返回用于人工检查清单。
+    """
+    hint_ids = load_hint_rules(rule_dir)
+    enable_set = {str(item) for item in enable or []}
+    disable_set = {str(item) for item in disable or []}
     automated: list[dict[str, Any]] = []
     manual: list[dict[str, Any]] = []
     for path in sorted(rule_dir.glob("*.yaml")):
+        if path.name == "profiles.yaml":
+            continue
         data = load_yaml(path)
         for rule in data.get("rules", []) or []:
             if not isinstance(rule, dict):
                 continue
             rule["_file"] = path.name
+            rule["_mode"] = "hint" if str(rule.get("id") or "") in hint_ids else "fact"
             _compile_rule(rule)
             if rule.get("manual"):
                 manual.append(rule)
-            else:
+                continue
+            if _rule_allowed(rule, profile, enable_set, disable_set):
                 automated.append(rule)
     return automated, manual
 
@@ -109,6 +155,22 @@ def rules_fingerprint(rule_dir: Path) -> str:
         digest.update(path.name.encode("utf-8"))
         digest.update(path.read_bytes())
     return digest.hexdigest()
+
+
+def rules_cache_key(
+    rule_dir: Path,
+    profile: str = "strict",
+    enable: Iterable[str] | None = None,
+    disable: Iterable[str] | None = None,
+) -> str:
+    """规则指纹 + 档位配置，避免不同档位共用同一份缓存结果。"""
+    parts = [
+        rules_fingerprint(rule_dir),
+        f"profile={profile}",
+        "enable=" + ",".join(sorted({str(item) for item in enable or []})),
+        "disable=" + ",".join(sorted({str(item) for item in disable or []})),
+    ]
+    return "|".join(parts)
 
 
 def _is_test_path(path: str) -> bool:
@@ -444,8 +506,11 @@ def scan(
     cache: Any | None = None,
     rules_hash: str = "",
     incremental_paths: set[str] | None = None,
+    profile: str = "strict",
+    enable_rules: Iterable[str] | None = None,
+    disable_rules: Iterable[str] | None = None,
 ) -> list[dict[str, Any]]:
-    automated, _ = load_rules(rule_dir)
+    automated, _ = load_rules(rule_dir, profile, enable_rules, disable_rules)
     findings: list[dict[str, Any]] = []
     full_scan = str(scope).lower() == "full"
     rule_counts: dict[str, int] = {}
@@ -454,7 +519,7 @@ def scan(
         for rule in automated
     }
     if full_scan and cache is not None and not rules_hash:
-        rules_hash = rules_fingerprint(rule_dir)
+        rules_hash = rules_cache_key(rule_dir, profile, enable_rules, disable_rules)
 
     for file_info in context.get("files", []):
         path = file_info.get("path", "")
@@ -662,6 +727,7 @@ def scan(
                         "status": "待确认",
                         "introduced_by_change": False if full_scan else line_no in added,
                         "rule_id": rule_id,
+                        "rule_mode": str(rule.get("_mode") or "fact"),
                         "source": "rule",
                     }
                 )
@@ -678,11 +744,28 @@ def main() -> int:
     parser.add_argument("--context", default="review-output/change-context.json")
     parser.add_argument("--rules", default="rules")
     parser.add_argument("--out", default="review-output/findings.rules.json")
+    parser.add_argument(
+        "--profile",
+        choices=["ai-first", "strict", "off"],
+        default="strict",
+        help="规则档位：ai-first 只跑确定性规则，strict 全开，off 全部关闭",
+    )
+    parser.add_argument("--enable-rules", default="", help="强制启用的规则 ID，逗号分隔")
+    parser.add_argument("--disable-rules", default="", help="强制关闭的规则 ID，逗号分隔")
     args = parser.parse_args()
 
     repo = Path(args.repo).expanduser().resolve()
     context = load_json(Path(args.context))
-    findings = scan(repo, context, Path(args.rules))
+    enable = [item.strip() for item in args.enable_rules.split(",") if item.strip()]
+    disable = [item.strip() for item in args.disable_rules.split(",") if item.strip()]
+    findings = scan(
+        repo,
+        context,
+        Path(args.rules),
+        profile=args.profile,
+        enable_rules=enable,
+        disable_rules=disable,
+    )
     write_json(Path(args.out), findings)
 
     counts = {label: 0 for label in SEVERITY_LABEL.values()}

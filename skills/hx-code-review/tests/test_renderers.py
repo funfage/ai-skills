@@ -44,7 +44,19 @@ class RendererTest(unittest.TestCase):
     def test_excel(self) -> None:
         path = render_excel(self.report, ROOT / "templates", self.out / "report.xlsx")
         wb = load_workbook(path)
-        self.assertEqual(wb.sheetnames, ["概览", "问题清单", "重点问题", "影响面", "未覆盖与检查项"])
+        self.assertEqual(
+            wb.sheetnames,
+            [
+                "概览",
+                "改动说明",
+                "问题清单",
+                "重点问题",
+                "规则线索",
+                "其他建议",
+                "影响面",
+                "未覆盖与检查项",
+            ],
+        )
 
         ws = wb["问题清单"]
         self.assertEqual(ws["A1"].value, "ID")
