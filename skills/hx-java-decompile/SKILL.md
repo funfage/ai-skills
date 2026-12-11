@@ -1,7 +1,7 @@
 ---
 name: hx-java-decompile
 description: 离线反编译 jar/war/aar/class，输出可读 Java 源码、类清单、包结构和入口候选；支持变量改名和可选的大模型辅助命名。用户说反编译 jar、看 jar 源码、分析三方 SDK 或遗留包时使用。
-version: 0.2.1
+version: 0.4.0
 schema_version: "1.0"
 template_version: 0.2.0
 runtime: python3
@@ -51,6 +51,8 @@ dependencies: []
 | keep_comments | 否 | false | 保留 CFR 行号注释 |
 | llm_export | 否 | - | 导出模型改名请求包，如 `out/llm-request.json` |
 | llm_import | 否 | - | 导入模型返回的改名映射，支持单个 JSON 或多个 JSON 所在目录 |
+| with_deps | 否 | false | 解析内嵌依赖，生成可编译 Maven 工程和本地仓库 |
+| decompile_deps | 否 | - | 按文件名子串反编译依赖，逗号分隔，如 `spring-core,mybatis` |
 
 ## 执行
 
@@ -60,6 +62,12 @@ python3.12 scripts/decompile.py app.jar -o decompile-output --list-only
 python3.12 scripts/decompile.py app.jar -o decompile-output --readable
 python3.12 scripts/decompile.py app.jar -o decompile-output --readable --llm-export out/llm-request.json
 python3.12 scripts/decompile.py app.jar -o decompile-output --readable --llm-import out/llm-map.json
+# 解析依赖并生成可编译 Maven 工程
+python3.12 scripts/decompile.py app.jar -o decompile-output --with-deps
+# 同时按需反编译指定依赖
+python3.12 scripts/decompile.py app.jar -o decompile-output --with-deps --decompile-deps spring-core,mybatis
+# 无 Python 环境：纯 Shell 一键反编译
+bash scripts/decompile.sh app.jar decompile-output
 ```
 
 输出：
@@ -71,12 +79,58 @@ decompile-output/
   classes.txt            # 全部类路径清单
   sources/               # CFR 还原的 Java 源码，只读
   sources-readable/      # 白名单变换后的源码，仅改标识符
+  sources-deps/          # --decompile-deps 按需还原的依赖源码
   readable-report.json   # 每个文件改了哪些名字、校验结果、回滚原因
+  dependencies.json      # 依赖坐标、来源和统计
+  project/               # --with-deps 生成的可编译 Maven 工程
   llm-request.json       # --llm-export 生成
   .rename-cache.json     # 模型改名映射缓存，重复分析复用
   unpacked/              # 解包内容，用于 javap 交叉验证
   cfr.log                # CFR 执行日志
 ```
+
+## 依赖与可编译工程
+
+`--with-deps` 针对 fat jar / war：
+
+1. 扫描 `BOOT-INF/lib`、`WEB-INF/lib` 下的依赖 jar；
+2. 优先读 `META-INF/maven/**/pom.properties` 获取准确坐标，缺失时退回 manifest，再退回文件名，并在 `dependencies.json` 标记来源；
+3. 把依赖按 Maven 本地仓库布局写入 `project/local-repo/`，生成 `project/pom.xml`，无需联网即可解析；
+4. 反编译时把依赖拼成 `--extraclasspath`，提升继承、泛型相关代码的还原质量；
+5. 复制 `BOOT-INF/classes`（或 `WEB-INF/classes`）下的非 class 文件到 `project/src/main/resources/`；
+6. 复制源码到 `project/src/main/java/`，同时删除 Lombok import 和注解（反编译代码已包含生成后的方法，保留注解反而编译冲突）；
+7. 生成 `project/install-to-m2.sh`，可选把依赖装进 `~/.m2`。
+
+编译：
+
+```bash
+cd decompile-output/project
+mvn compile                 # 依赖走 project/local-repo
+mvn -o compile              # 仅当依赖已通过 install-to-m2.sh 装入 ~/.m2
+```
+
+已知限制：
+
+- CFR 会丢失部分泛型信息，`Map`、`Collectors.toMap` 等位置可能出现 `Object` 类型错误，属于反编译固有损失，不做自动改写；
+- Lombok 只清理 import 和注解，不恢复 `@Builder` 等生成的构建器语义；
+- 依赖坐标来自 manifest 或文件名时可能不准确，已在 `dependencies.json` 标注 `source`；
+- 编译需要本机已有 Maven 及编译器插件；离线环境请先准备插件缓存。
+
+## 无 Python 环境（纯 Shell）
+
+适用：本地只有 JDK 和 Bash，没有 Python、也没有大模型。
+
+```bash
+bash scripts/decompile.sh app.jar [输出目录]
+bash scripts/decompile.sh app.jar [输出目录] --list-only
+bash scripts/decompile.sh app.jar [输出目录] --java /path/to/java --cfr /path/to/cfr.jar
+```
+
+- 依赖：bash、java、unzip（没有 unzip 时回退到 jar 解包）；
+- 产出：`INDEX.md`、`classes.txt`、`entry-candidates.txt`、`sources/`、`decompile.log`；
+- fat jar / war / aar 处理与 Python 版一致：只反编译业务类，统计内嵌依赖 jar；
+- 支持单个 `.class`、含空格的路径；
+- 不支持 `--readable`、LLM 导出/导入、护栏校验和 `--with-deps`，需要这些能力时改用 Python 版。
 
 ## 可读性处理（低风险）
 
@@ -198,7 +252,7 @@ javap -p -c out/unpacked/com/example/Main.class
 
 ## 版本
 
-- skill：0.2.1
+- skill：0.4.0
 - schema：1.0
 - 模板：0.2.0
 - 反编译引擎：CFR 0.152（内置，MIT）

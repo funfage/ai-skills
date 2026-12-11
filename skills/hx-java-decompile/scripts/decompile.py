@@ -15,7 +15,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-SKILL_VERSION = "0.2.1"
+SKILL_VERSION = "0.4.0"
 SKILL_DIR = Path(__file__).resolve().parent.parent
 ARCHIVE_SUFFIXES = {".jar", ".war", ".ear", ".aar", ".zip"}
 OBFUSCATED_NAME = re.compile(r"^[A-Za-z]{1,2}(\$\d+)?$")
@@ -184,15 +184,14 @@ def analyze_archive(unpacked: Path, max_packages: int) -> dict:
     }
 
 
-def run_cfr(
+def cfr_command(
     java: str,
     cfr: Path,
     source: Path,
     sources_dir: Path,
-    log_path: Path,
     keep_comments: bool = False,
-) -> tuple[int, str]:
-    sources_dir.mkdir(parents=True, exist_ok=True)
+    extra_classpath: list[Path] | None = None,
+) -> list[str]:
     command = [
         java,
         "-jar",
@@ -221,6 +220,22 @@ def run_cfr(
     ]
     if not keep_comments:
         command += ["--comments", "false"]
+    if extra_classpath:
+        command += ["--extraclasspath", os.pathsep.join(str(path) for path in extra_classpath)]
+    return command
+
+
+def run_cfr(
+    java: str,
+    cfr: Path,
+    source: Path,
+    sources_dir: Path,
+    log_path: Path,
+    keep_comments: bool = False,
+    extra_classpath: list[Path] | None = None,
+) -> tuple[int, str]:
+    sources_dir.mkdir(parents=True, exist_ok=True)
+    command = cfr_command(java, cfr, source, sources_dir, keep_comments, extra_classpath)
     proc = subprocess.run(command, text=True, capture_output=True)
     log_path.write_text(
         "$ " + " ".join(command) + "\n\n" + proc.stdout + "\n" + proc.stderr,
@@ -236,6 +251,307 @@ def bundle_classes(directory: Path, target: Path) -> Path:
             if path.is_file():
                 archive.write(path, path.relative_to(directory).as_posix())
     return target
+
+
+def collect_dependency_jars(unpacked: Path) -> list[Path]:
+    jars: list[Path] = []
+    for sub in ("BOOT-INF/lib", "WEB-INF/lib"):
+        directory = unpacked / sub
+        if directory.is_dir():
+            jars.extend(sorted(directory.glob("*.jar")))
+    return jars
+
+
+def sanitize_coord(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "-", value.strip())
+    cleaned = re.sub(r"-{2,}", "-", cleaned).strip(".-")
+    return cleaned
+
+
+def read_dependency_info(jar: Path) -> dict:
+    group = artifact = version = ""
+    source = ""
+    try:
+        with zipfile.ZipFile(jar) as archive:
+            names = archive.namelist()
+            props = sorted(
+                name
+                for name in names
+                if re.match(r"META-INF/maven/[^/]+/[^/]+/pom\.properties$", name)
+            )
+            if props:
+                values: dict[str, str] = {}
+                for line in archive.read(props[0]).decode("utf-8", "replace").splitlines():
+                    if "=" in line and not line.lstrip().startswith("#"):
+                        key, value = line.split("=", 1)
+                        values[key.strip()] = value.strip()
+                group = values.get("groupId", "")
+                artifact = values.get("artifactId", "")
+                version = values.get("version", "")
+                if group and artifact and version:
+                    source = "pom.properties"
+            if not source and "META-INF/MANIFEST.MF" in names:
+                manifest = archive.read("META-INF/MANIFEST.MF").decode("utf-8", "replace")
+                fields: dict[str, str] = {}
+                key = ""
+                for line in manifest.splitlines():
+                    if line.startswith(" ") and key:
+                        fields[key] += line.strip()
+                    elif ":" in line:
+                        key, value = line.split(":", 1)
+                        key = key.strip()
+                        fields[key] = value.strip()
+                bundle = fields.get("Bundle-SymbolicName", "").split(";")[0].strip()
+                if bundle:
+                    artifact = bundle
+                    version = fields.get("Bundle-Version", "")
+                else:
+                    artifact = fields.get("Implementation-Title", "")
+                    version = fields.get("Implementation-Version", "")
+                if artifact and version:
+                    group = group or "local"
+                    source = "manifest"
+    except (zipfile.BadZipFile, KeyError, OSError):
+        pass
+    if not source:
+        match = re.match(r"^(.*?)-(\d[^-]*(?:-[\w.]+)*)$", jar.stem)
+        if match:
+            artifact, version = match.group(1), match.group(2)
+        else:
+            artifact, version = jar.stem, "0"
+        group = "local"
+        source = "filename"
+    group = sanitize_coord(group or "local") or "local"
+    artifact = sanitize_coord(artifact) or sanitize_coord(jar.stem) or "dependency"
+    version = sanitize_coord(version) or "0"
+    return {
+        "path": jar,
+        "jar": jar.name,
+        "groupId": group,
+        "artifactId": artifact,
+        "version": version,
+        "source": source,
+    }
+
+
+def dependency_key(dependency: dict) -> tuple[str, str, str]:
+    return dependency["groupId"], dependency["artifactId"], dependency["version"]
+
+
+def unique_dependencies(dependencies: list[dict]) -> list[dict]:
+    seen: set[tuple[str, str, str]] = set()
+    result: list[dict] = []
+    for dependency in dependencies:
+        key = dependency_key(dependency)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(dependency)
+    return result
+
+
+def java_release(class_root: Path | None) -> int:
+    if class_root is None:
+        return 17
+    for path in sorted(class_root.rglob("*.class")):
+        try:
+            header = path.read_bytes()[:8]
+        except OSError:
+            continue
+        if len(header) >= 8 and header[:4] == b"\xca\xfe\xba\xbe":
+            major = int.from_bytes(header[6:8], "big")
+            return max(major - 44, 8)
+    return 17
+
+
+def copy_resources(class_root: Path, target: Path) -> int:
+    count = 0
+    for path in sorted(class_root.rglob("*")):
+        if not path.is_file() or path.suffix == ".class":
+            continue
+        destination = target / path.relative_to(class_root)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, destination)
+        count += 1
+    return count
+
+
+def write_local_repo(project_dir: Path, dependencies: list[dict]) -> None:
+    repo = project_dir / "local-repo"
+    for dependency in dependencies:
+        target = (
+            repo
+            / dependency["groupId"].replace(".", "/")
+            / dependency["artifactId"]
+            / dependency["version"]
+        )
+        target.mkdir(parents=True, exist_ok=True)
+        jar_name = f"{dependency['artifactId']}-{dependency['version']}.jar"
+        shutil.copy2(dependency["path"], target / jar_name)
+        pom = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<project xmlns="http://maven.apache.org/POM/4.0.0">\n'
+            "  <modelVersion>4.0.0</modelVersion>\n"
+            f"  <groupId>{dependency['groupId']}</groupId>\n"
+            f"  <artifactId>{dependency['artifactId']}</artifactId>\n"
+            f"  <version>{dependency['version']}</version>\n"
+            "  <packaging>jar</packaging>\n"
+            "</project>\n"
+        )
+        (target / f"{dependency['artifactId']}-{dependency['version']}.pom").write_text(
+            pom, encoding="utf-8"
+        )
+
+
+def project_pom(
+    artifact: str,
+    release: int,
+    dependencies: list[dict],
+    source_directory: str,
+) -> str:
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<project xmlns="http://maven.apache.org/POM/4.0.0"',
+        '         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"',
+        '         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">',
+        "  <modelVersion>4.0.0</modelVersion>",
+        "  <groupId>decompiled</groupId>",
+        f"  <artifactId>{artifact}</artifactId>",
+        "  <version>1.0.0</version>",
+        "  <packaging>jar</packaging>",
+        "  <properties>",
+        f"    <maven.compiler.release>{release}</maven.compiler.release>",
+        "    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>",
+        "  </properties>",
+        "  <repositories>",
+        "    <repository>",
+        "      <id>local-deps</id>",
+        "      <url>file://${project.basedir}/local-repo</url>",
+        "    </repository>",
+        "  </repositories>",
+    ]
+    if dependencies:
+        lines.append("  <dependencies>")
+        for dependency in dependencies:
+            lines += [
+                "    <dependency>",
+                f"      <groupId>{dependency['groupId']}</groupId>",
+                f"      <artifactId>{dependency['artifactId']}</artifactId>",
+                f"      <version>{dependency['version']}</version>",
+                "    </dependency>",
+            ]
+        lines.append("  </dependencies>")
+    lines += [
+        "  <build>",
+        f"    <sourceDirectory>{source_directory}</sourceDirectory>",
+        "    <resources>",
+        "      <resource>",
+        "        <directory>src/main/resources</directory>",
+        "      </resource>",
+        "    </resources>",
+        "  </build>",
+        "</project>",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def install_script(dependencies: list[dict]) -> str:
+    lines = ["#!/usr/bin/env bash", "# 可选：把依赖安装到本机 ~/.m2，方便 IDE 直接识别", "set -eu", ""]
+    for dependency in dependencies:
+        jar = f"local-repo/{dependency['groupId'].replace('.', '/')}/{dependency['artifactId']}/{dependency['version']}/{dependency['artifactId']}-{dependency['version']}.jar"
+        lines.append(
+            "mvn install:install-file "
+            f"-Dfile=\"{jar}\" "
+            f"-DgroupId={dependency['groupId']} "
+            f"-DartifactId={dependency['artifactId']} "
+            f"-Dversion={dependency['version']} "
+            "-Dpackaging=jar -DgeneratePom=true"
+        )
+    lines += ["", 'echo "本地依赖安装完成"', ""]
+    return "\n".join(lines)
+
+
+LOMBOK_IMPORT_LINE = re.compile(r"^\s*import\s+lombok(?:\.[\w]+)*(?:\.\*)?;\s*$", re.MULTILINE)
+LOMBOK_COMMON = [
+    "Data", "Getter", "Setter", "Builder", "Value", "ToString", "EqualsAndHashCode",
+    "NoArgsConstructor", "AllArgsConstructor", "RequiredArgsConstructor", "Slf4j",
+    "Log4j2", "Builder.Default", "Generated",
+]
+
+
+def strip_lombok(text: str) -> tuple[str, bool, bool]:
+    """删除 lombok import 与注解，返回（新文本, 是否改动, 是否仍有残留）。"""
+    imports = LOMBOK_IMPORT_LINE.findall(text)
+    if not imports:
+        return text, False, "lombok." in text
+    names = set(re.findall(r"import\s+lombok\.([A-Za-z_$][\w$]*)", text))
+    if not names:
+        names = set(LOMBOK_COMMON)
+    updated = LOMBOK_IMPORT_LINE.sub("", text)
+    for name in sorted(names, key=len, reverse=True):
+        updated = re.sub(rf"@{re.escape(name)}\b(\s*\([^)]*\))?", "", updated)
+    updated = re.sub(r"@lombok\.[\w$]+(\s*\([^)]*\))?", "", updated)
+    return updated, True, "lombok." in updated
+
+
+def prepare_build_sources(source_root: Path, target: Path) -> dict:
+    """复制源码到工程内，并去掉会导致编译失败的 Lombok 引用。"""
+    copied = 0
+    stripped = 0
+    residual: list[str] = []
+    for path in sorted(source_root.rglob("*.java")):
+        relative = path.relative_to(source_root)
+        text = path.read_text(encoding="utf-8", errors="replace")
+        updated, changed, left = strip_lombok(text)
+        if changed:
+            stripped += 1
+        if left:
+            residual.append(relative.as_posix())
+        destination = target / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(updated, encoding="utf-8")
+        copied += 1
+    return {"copied": copied, "lombok_stripped": stripped, "residual_lombok": residual[:20]}
+
+
+def generate_project(
+    out_dir: Path,
+    class_root: Path | None,
+    dependencies: list[dict],
+    source_root: Path,
+    artifact: str,
+) -> dict:
+    project_dir = out_dir / "project"
+    project_dir.mkdir(parents=True, exist_ok=True)
+    unique = unique_dependencies(dependencies)
+    write_local_repo(project_dir, unique)
+    build_sources = prepare_build_sources(source_root, project_dir / "src" / "main" / "java")
+    pom = project_pom(artifact, java_release(class_root), unique, "src/main/java")
+    (project_dir / "pom.xml").write_text(pom, encoding="utf-8")
+    script = project_dir / "install-to-m2.sh"
+    script.write_text(install_script(unique), encoding="utf-8")
+    script.chmod(0o755)
+    resource_count = 0
+    if class_root is not None and class_root.is_dir():
+        resource_count = copy_resources(class_root, project_dir / "src" / "main" / "resources")
+    return {
+        "project_dir": project_dir,
+        "dependency_count": len(unique),
+        "resource_count": resource_count,
+        "source_count": build_sources["copied"],
+        "lombok_stripped": build_sources["lombok_stripped"],
+        "residual_lombok": build_sources["residual_lombok"],
+    }
+
+
+def select_dependency_jars(jars: list[Path], patterns: str | None) -> list[Path]:
+    if not patterns:
+        return []
+    tokens = [token.strip().lower() for token in patterns.split(",") if token.strip()]
+    if not tokens:
+        return []
+    return [jar for jar in jars if any(token in jar.name.lower() for token in tokens)]
 
 
 def write_classes(path: Path, classes: list[str]) -> None:
@@ -303,8 +619,16 @@ def write_index(path: Path, info: dict, meta: dict) -> None:
         "- `classes.txt`：全部类路径清单",
         "- `decompile.json`：结构化元数据",
         "- `cfr.log`：CFR 执行日志",
-        "",
     ]
+    if meta.get("project"):
+        lines.append(
+            f"- `project/`：可编译 Maven 工程（{meta.get('dependency_count', 0)} 个依赖，"
+            "依赖已放入 `project/local-repo/`）"
+        )
+        lines.append("- `dependencies.json`：依赖坐标与来源（pom.properties / manifest / 文件名推断）")
+    if meta.get("decompiled_deps"):
+        lines.append("- `sources-deps/`：按 `--decompile-deps` 反编译的依赖源码")
+    lines += [""]
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
@@ -320,6 +644,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--keep-comments", action="store_true", help="保留 CFR 行号注释")
     parser.add_argument("--llm-export", default=None, help="导出 LLM 改名请求包，如 out/llm-request.json")
     parser.add_argument("--llm-import", default=None, help="导入 LLM 改名映射，支持单个 JSON 或多个 JSON 所在目录")
+    parser.add_argument("--with-deps", action="store_true", help="解析内嵌依赖并生成可编译 Maven 工程（pom、本地仓库、资源）")
+    parser.add_argument(
+        "--decompile-deps",
+        default=None,
+        help="按文件名子串反编译指定依赖，逗号分隔，如 spring-core,mybatis",
+    )
     parser.add_argument("--quiet", action="store_true", help="只输出最终产物路径")
     return parser
 
@@ -377,7 +707,11 @@ def main() -> int:
         source_for_cfr = input_path
         unpacked_name = "-"
         decompile_scope = input_path.name
+        class_root = None
+        dependency_jars: list[Path] = []
     else:
+        class_root = None
+        dependency_jars = []
         unpacked = out_dir / "unpacked"
         if unpacked.exists():
             shutil.rmtree(unpacked)
@@ -412,7 +746,25 @@ def main() -> int:
             if class_root.is_dir():
                 source_for_cfr = bundle_classes(class_root, out_dir / "classes-bundle.jar")
                 decompile_scope = class_root.relative_to(unpacked).as_posix()
+            else:
+                class_root = None
+        if args.with_deps or args.decompile_deps:
+            dependency_jars = collect_dependency_jars(unpacked)
         info = analyze_archive(analyze_root, args.max_packages)
+
+    dependency_infos = [read_dependency_info(jar) for jar in dependency_jars]
+    extra_classpath = dependency_jars if args.with_deps else None
+    dependency_stats = {
+        "nested_jars": len(dependency_jars),
+        "resolved": len(unique_dependencies(dependency_infos)),
+        "by_source": {
+            source: sum(1 for item in dependency_infos if item["source"] == source)
+            for source in ("pom.properties", "manifest", "filename")
+        },
+    }
+    guessed = [item for item in dependency_infos if item["source"] != "pom.properties"]
+    if guessed and args.with_deps:
+        warnings.append(f"{len(guessed)} 个依赖缺少 pom.properties，坐标由 manifest 或文件名推断，已写入 dependencies.json")
 
     write_classes(out_dir / "classes.txt", info["classes"])
 
@@ -426,7 +778,7 @@ def main() -> int:
         if sources_dir.exists():
             shutil.rmtree(sources_dir)
         decompile_exit, message = run_cfr(
-            java, cfr, source_for_cfr, sources_dir, out_dir / "cfr.log", args.keep_comments
+            java, cfr, source_for_cfr, sources_dir, out_dir / "cfr.log", args.keep_comments, extra_classpath
         )
         java_count = len(list(sources_dir.rglob("*.java")))
         if java_count == 0:
@@ -449,6 +801,73 @@ def main() -> int:
             export_path=Path(args.llm_export).expanduser() if args.llm_export else None,
         )
 
+    project_result = None
+    if args.with_deps:
+        dependencies_path = out_dir / "dependencies.json"
+        dependencies_path.write_text(
+            json.dumps(
+                {
+                    "stats": dependency_stats,
+                    "dependencies": [
+                        {key: value for key, value in item.items() if key != "path"}
+                        for item in dependency_infos
+                    ],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        if java_count > 0:
+            source_root = (
+                out_dir / "sources-readable"
+                if (out_dir / "sources-readable").is_dir()
+                else out_dir / "sources"
+            )
+            project_result = generate_project(
+                out_dir,
+                class_root,
+                dependency_infos,
+                source_root,
+                sanitize_coord(input_path.stem) or "app",
+            )
+            if project_result["residual_lombok"]:
+                warnings.append(
+                    "以下文件仍有 Lombok 引用，可能编译失败："
+                    + ", ".join(project_result["residual_lombok"][:5])
+                )
+        else:
+            warnings.append("未能生成 Maven 工程：没有可用的 Java 源码")
+
+    decompiled_deps: list[dict] = []
+    selected_jars = select_dependency_jars(dependency_jars, args.decompile_deps)
+    if args.decompile_deps and not selected_jars:
+        warnings.append(f"没有匹配到要反编译的依赖：{args.decompile_deps}")
+    if not args.list_only and selected_jars:
+        deps_sources = out_dir / "sources-deps"
+        if deps_sources.exists():
+            shutil.rmtree(deps_sources)
+        classpath_for_deps = extra_classpath or dependency_jars
+        for jar in selected_jars:
+            target = deps_sources / jar.stem
+            exit_code, _ = run_cfr(
+                java,
+                cfr,
+                jar,
+                target,
+                out_dir / f"cfr-deps-{jar.stem}.log",
+                args.keep_comments,
+                classpath_for_deps,
+            )
+            decompiled_deps.append(
+                {
+                    "jar": jar.name,
+                    "java_files": len(list(target.rglob("*.java"))),
+                    "exit": exit_code,
+                }
+            )
+
     meta = {
         "skill": "hx-java-decompile",
         "skill_version": SKILL_VERSION,
@@ -459,6 +878,11 @@ def main() -> int:
         "out": str(out_dir),
         "unpacked": unpacked_name,
         "decompile_scope": decompile_scope,
+        "dependencies": dependency_stats,
+        "dependency_count": dependency_stats["resolved"] if args.with_deps else None,
+        "project": str(project_result["project_dir"]) if project_result else "",
+        "resources_copied": project_result["resource_count"] if project_result else 0,
+        "decompiled_deps": decompiled_deps,
     }
     result = {
         **meta,
@@ -496,6 +920,17 @@ def main() -> int:
             )
             if args.llm_export:
                 print(f"LLM 请求包：{Path(args.llm_export).expanduser()}")
+        if project_result:
+            print(
+                f"可编译工程：{project_result['project_dir']}"
+                f"（依赖 {project_result['dependency_count']} 个，资源 {project_result['resource_count']} 个，"
+                f"Lombok 清理 {project_result['lombok_stripped']} 个文件）"
+            )
+        elif args.with_deps:
+            print(f"依赖清单：{out_dir / 'dependencies.json'}")
+        for item in decompiled_deps:
+            print(f"依赖源码：{out_dir / 'sources-deps' / Path(item['jar']).stem}"
+                  f"（{item['java_files']} 个 Java 文件）")
 
     if not args.list_only and info["class_count"] > 0 and java_count == 0:
         return 3

@@ -54,6 +54,10 @@ make package SKILL=hx-impact-analysis
 python3.12 skills/hx-java-decompile/scripts/decompile.py app.jar -o decompile-output
 # 额外产出可读源码（只改变量名，带护栏校验）
 python3.12 skills/hx-java-decompile/scripts/decompile.py app.jar -o decompile-output --readable
+# 解析依赖并生成可编译 Maven 工程
+python3.12 skills/hx-java-decompile/scripts/decompile.py app.jar -o decompile-output --with-deps
+# 无 Python 环境：纯 Shell 一键反编译
+bash skills/hx-java-decompile/scripts/decompile.sh app.jar decompile-output
 ```
 
 ## 输出
