@@ -1,5 +1,12 @@
 # hx-java-decompile 变更记录
 
+## 0.5.1 - 2026-12-11
+
+- Shell 版新增 `--fix-compile` / `--fix-dry-run`，支持与 Python 版相同的四类编译修复规则；
+- 修复记录输出为 `compile-fixes.tsv`，改前备份，错误数增加时整批回滚；
+- Shell 版实测 `java-exam.jar`：编译错误 9 处降到 2 处，与 Python 版结果一致；
+- 两版规则需同步维护。
+
 ## 0.5.0 - 2026-12-11
 
 - 新增 `--fix-compile`：生成工程后执行编译，按白名单修复泛型擦除导致的类型错误；

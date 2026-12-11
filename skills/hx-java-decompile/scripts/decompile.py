@@ -17,7 +17,7 @@ from pathlib import Path
 
 from compile_fix import fix_compile, write_report
 
-SKILL_VERSION = "0.5.0"
+SKILL_VERSION = "0.5.1"
 SKILL_DIR = Path(__file__).resolve().parent.parent
 ARCHIVE_SUFFIXES = {".jar", ".war", ".ear", ".aar", ".zip"}
 OBFUSCATED_NAME = re.compile(r"^[A-Za-z]{1,2}(\$\d+)?$")
@@ -630,6 +630,12 @@ def write_index(path: Path, info: dict, meta: dict) -> None:
         lines.append("- `dependencies.json`：依赖坐标与来源（pom.properties / manifest / 文件名推断）")
     if meta.get("decompiled_deps"):
         lines.append("- `sources-deps/`：按 `--decompile-deps` 反编译的依赖源码")
+    if meta.get("compile_fix"):
+        fix = meta["compile_fix"]
+        lines.append(
+            f"- 编译修复：{fix['before']} → {fix['after']}"
+            f"（应用 {fix['applied']} 处，详见 `compile-fixes.json`）"
+        )
     lines += [""]
     path.write_text("\n".join(lines), encoding="utf-8")
 
@@ -813,6 +819,7 @@ def main() -> int:
         )
 
     project_result = None
+    fix_result = None
     if args.with_deps:
         dependencies_path = out_dir / "dependencies.json"
         dependencies_path.write_text(
@@ -925,6 +932,16 @@ def main() -> int:
         "project": str(project_result["project_dir"]) if project_result else "",
         "resources_copied": project_result["resource_count"] if project_result else 0,
         "decompiled_deps": decompiled_deps,
+        "compile_fix": (
+            {
+                "status": fix_result["status"],
+                "before": fix_result["before"],
+                "after": fix_result["after"],
+                "applied": len(fix_result["fixes"]),
+            }
+            if fix_result
+            else None
+        ),
     }
     result = {
         **meta,

@@ -2,6 +2,7 @@
 # 一键反编译 jar/war/aar/class，纯 Shell 实现，不依赖 Python 和大模型。
 # 用法：bash decompile.sh <输入文件> [输出目录]
 # 可选：-o 输出目录  -l 只生成索引  --java java路径  --cfr cfr.jar路径
+#       --with-deps  --fix-compile  --fix-dry-run
 
 set -eu
 
@@ -11,6 +12,12 @@ OUT=""
 LIST_ONLY=0
 WITH_DEPS=0
 KEEP_UNPACKED=0
+FIX_COMPILE=0
+FIX_DRY_RUN=0
+FIX_RAN=0
+FIX_BEFORE=0
+FIX_AFTER=0
+FIX_APPLIED=0
 JAVA_BIN="${JAVA_HOME:+$JAVA_HOME/bin/java}"
 if [ -z "$JAVA_BIN" ]; then
   JAVA_BIN="java"
@@ -28,6 +35,8 @@ usage() {
   --java PATH      java 可执行文件
   --cfr PATH       cfr.jar 路径
   --with-deps      解析内嵌依赖，生成 pom.xml、local-repo 和 resources
+  --fix-compile    生成工程后编译，并修复泛型擦除导致的可安全修复错误（隐含 --with-deps）
+  --fix-dry-run    只输出修复计划，不修改源码
   --keep-unpacked  保留 unpacked 解包目录
   -h, --help       显示帮助
 EOF
@@ -115,7 +124,202 @@ strip_lombok_tree() {
   echo "$count"
 }
 
-# 解析参数
+# 解析 javac 错误日志，输出：文件<TAB>行<TAB>信息<TAB>上界<TAB>下界
+parse_compile_errors() {
+  log="$1"
+  out="$2"
+  awk '
+    function flush() {
+      if (file == "") return;
+      key = file SUBSEP line SUBSEP msg;
+      if (!(key in slot)) {
+        count++;
+        slot[key] = count;
+        f[count] = file; l[count] = line; m[count] = msg;
+        e[count] = expected; lo[count] = lower;
+      } else if (e[slot[key]] == "" && expected != "") {
+        e[slot[key]] = expected;
+        lo[slot[key]] = lower;
+      }
+      file = "";
+    }
+    /^\[ERROR\] \/.*\.java:\[[0-9]+,[0-9]+\]/ {
+      flush();
+      s = $0; sub(/^\[ERROR\] /, "", s);
+      p = index(s, ":[");
+      file = substr(s, 1, p - 1);
+      rest = substr(s, p + 2);
+      q = index(rest, "]");
+      coords = substr(rest, 1, q - 1);
+      msg = substr(rest, q + 1); sub(/^ /, "", msg);
+      split(coords, parts, ",");
+      line = parts[1] + 0;
+      expected = ""; lower = "";
+      next;
+    }
+    {
+      s = $0; sub(/^\[ERROR\][[:space:]]*/, "", s);
+      if (s ~ /^equality constraints:/) {
+        sub(/^equality constraints:[[:space:]]*/, "", s); expected = s;
+      } else if (s ~ /^lower bounds:/) {
+        sub(/^lower bounds:[[:space:]]*/, "", s); lower = s;
+      } else if (s ~ /^等式约束条件[:：]/) {
+        sub(/^等式约束条件[:：][[:space:]]*/, "", s); expected = s;
+      } else if (s ~ /^下限[:：]/) {
+        sub(/^下限[:：][[:space:]]*/, "", s); lower = s;
+      }
+    }
+    END {
+      flush();
+      for (i = 1; i <= count; i++) {
+        printf "%s\t%d\t%s\t%s\t%s\n", f[i], l[i], m[i], e[i], lo[i];
+      }
+    }
+  ' "$log" > "$out"
+}
+
+run_mvn_compile() {
+  log="$1"
+  (
+    cd "$OUT" &&
+    MAVEN_OPTS="${MAVEN_OPTS:-} -Duser.language=en -Duser.country=US" \
+      mvn -q -Duser.language=en -Duser.country=US compile
+  ) > "$log" 2>&1 || true
+}
+
+# 输出：目标行<US>规则<US>风险<US>原代码<US>新代码；无法修复时无输出
+compute_fix() {
+  before="$1"
+  msg="$2"
+  expected="$3"
+  lower="$4"
+  file="$5"
+  errline="$6"
+  target_line="$errline"
+  edit_before="$before"
+  after=""
+  rule=""
+  risk=""
+
+  name=$(printf '%s' "$before" | sed -nE 's/.*new[[:space:]]+([A-Za-z_$][A-Za-z0-9_$]*)[[:space:]]*<Object>.*/\1/p')
+  if [ -n "$name" ] && printf '%s' "$msg" | grep -Eq "${name}<(java\.lang\.)?Object>"; then
+    after=$(printf '%s' "$before" | sed "s/new $name<Object>/new $name<T>/")
+    rule="generic-object-to-t"
+    risk="safe"
+  fi
+
+  if [ -z "$after" ]; then
+    target=$(printf '%s' "$msg" | sed -nE 's/.*(cannot be converted to|无法转换为)[[:space:]]*([A-Za-z_$][A-Za-z0-9_$.]*(<[^<>]*>)?).*/\2/p' | head -1)
+    if [ "$target" = "T" ]; then
+      after=$(printf '%s' "$before" | sed -E 's/^([[:space:]]*T[[:space:]]+[A-Za-z0-9_$]+[[:space:]]*=[[:space:]]*)(.*);[[:space:]]*$/\1(T)\2;/')
+      rule="object-cast-to-t"
+      risk="unchecked"
+    fi
+    simple=$(printf '%s' "$target" | sed -E 's/<.*//; s/^.*\.//')
+    if [ -z "$after" ] && [ "$simple" = "Map" ] && printf '%s' "$before" | grep -q 'Collectors.toMap'; then
+      if printf '%s' "$before" | grep -q 'return '; then
+        after=$(printf '%s' "$before" | sed "s/return /return ($target)/")
+      elif printf '%s' "$before" | grep -q ' = '; then
+        after=$(printf '%s' "$before" | sed "s/ = / = ($target)/")
+      fi
+      rule="tomap-cast"
+      risk="unchecked"
+    fi
+  fi
+
+  if [ -z "$after" ] && { printf '%s' "$msg" | grep -q 'inference' || printf '%s' "$msg" | grep -q '推论变量'; } && [ -n "$expected" ] && [ -n "$lower" ]; then
+    args=$(printf '%s' "$expected" | sed -E 's/.*<(.+)>.*/\1/; s/java\.lang\.//g; s/,/, /g')
+    lower_simple=$(printf '%s' "$lower" | sed -E 's/<.*//; s/^.*\.//')
+    var=$(printf '%s' "$before" | sed -nE 's/.*\.[A-Za-z0-9_$]+[[:space:]]*\([[:space:]]*([A-Za-z_$][A-Za-z0-9_$]*)[[:space:]]*\).*/\1/p')
+    if [ -n "$args" ] && [ -n "$lower_simple" ] && [ -n "$var" ]; then
+      decl_line=$(grep -nE "^[[:space:]]*${lower_simple}[[:space:]]*<[^<>]*>[[:space:]]+${var}[[:space:]]*=" "$file" 2>/dev/null | head -1 | cut -d: -f1 || true)
+      if [ -n "$decl_line" ]; then
+        edit_before=$(sed -n "${decl_line}p" "$file")
+        after=$(printf '%s' "$edit_before" | sed -E "s/${lower_simple}[[:space:]]*<[^<>]*>/${lower_simple}<${args}>/g")
+        target_line="$decl_line"
+        rule="widen-collection-args"
+        risk="safe"
+      fi
+    fi
+  fi
+
+  [ -n "$after" ] && [ "$after" != "$edit_before" ] || return 0
+  printf '%s\037%s\037%s\037%s\037%s\n' "$target_line" "$rule" "$risk" "$edit_before" "$after"
+}
+
+run_compile_fixes() {
+  ERRORS="$OUT/.compile-errors.tsv"
+  FIXES="$OUT/compile-fixes.tsv"
+  : > "$FIXES"
+  run_mvn_compile "$OUT/compile.log"
+  parse_compile_errors "$OUT/compile.log" "$ERRORS"
+  FIX_BEFORE=$(wc -l < "$ERRORS" | tr -d ' ')
+  FIX_RAN=1
+
+  if [ "$FIX_BEFORE" -eq 0 ]; then
+    echo "编译通过，无需修复"
+    FIX_AFTER=0
+    return 0
+  fi
+
+  if [ "$FIX_DRY_RUN" -eq 0 ]; then
+    rm -rf "$OUT/.sources-backup"
+    cp -R "$SOURCES" "$OUT/.sources-backup"
+  fi
+
+  while IFS="$(printf '\t')" read -r file line msg expected lower; do
+    [ -f "$file" ] || continue
+    before=$(sed -n "${line}p" "$file")
+    plan=$(compute_fix "$before" "$msg" "$expected" "$lower" "$file" "$line")
+    [ -n "$plan" ] || continue
+    target_line=""
+    rule=""
+    risk=""
+    edit_before=""
+    after=""
+    US=$'\037'
+    target_line=${plan%%$US*}
+    rest=${plan#*$US}
+    rule=${rest%%$US*}
+    rest=${rest#*$US}
+    risk=${rest%%$US*}
+    rest=${rest#*$US}
+    edit_before=${rest%%$US*}
+    after=${rest#*$US}
+    [ -n "$target_line" ] && [ -n "$after" ] || continue
+    if [ "$FIX_DRY_RUN" -eq 0 ]; then
+      awk -v n="$target_line" -v t="$after" 'NR == n { print t; next } { print }' "$file" > "$file.tmp"
+      mv "$file.tmp" "$file"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$file" "$target_line" "$rule" "$risk" \
+      "$(printf '%s' "$edit_before" | tr '\t' ' ')" \
+      "$(printf '%s' "$after" | tr '\t' ' ')" >> "$FIXES"
+    FIX_APPLIED=$((FIX_APPLIED + 1))
+  done < "$ERRORS"
+
+  if [ "$FIX_DRY_RUN" -eq 1 ]; then
+    FIX_AFTER=$FIX_BEFORE
+    echo "编译修复（仅计划）：${FIX_BEFORE} → ${FIX_AFTER}，计划修改 ${FIX_APPLIED} 处，详见 $FIXES"
+    return 0
+  fi
+
+  run_mvn_compile "$OUT/compile.log.after"
+  parse_compile_errors "$OUT/compile.log.after" "$OUT/.compile-errors-after.tsv"
+  FIX_AFTER=$(wc -l < "$OUT/.compile-errors-after.tsv" | tr -d ' ')
+
+  if [ "$FIX_AFTER" -gt "$FIX_BEFORE" ]; then
+    rm -rf "$SOURCES"
+    mv "$OUT/.sources-backup" "$SOURCES"
+    FIX_AFTER=$FIX_BEFORE
+    FIX_APPLIED=0
+    : > "$FIXES"
+    echo "编译修复后错误增加，已全部回滚" >&2
+  else
+    rm -rf "$OUT/.sources-backup"
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     -o|--out)
@@ -138,6 +342,16 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --with-deps)
+      WITH_DEPS=1
+      shift
+      ;;
+    --fix-compile)
+      FIX_COMPILE=1
+      WITH_DEPS=1
+      shift
+      ;;
+    --fix-dry-run)
+      FIX_DRY_RUN=1
       WITH_DEPS=1
       shift
       ;;
@@ -494,6 +708,18 @@ if [ "$WITH_DEPS" -eq 1 ]; then
   LOMBOK_COUNT=$(strip_lombok_tree "$SOURCES")
 fi
 
+if [ "$FIX_COMPILE" -eq 1 ] || [ "$FIX_DRY_RUN" -eq 1 ]; then
+  if [ "$WITH_DEPS" -eq 0 ] || [ ! -f "$OUT/pom.xml" ]; then
+    echo "警告：编译修复需要 --with-deps 生成的 pom.xml，已跳过" >&2
+  elif ! command -v mvn >/dev/null 2>&1; then
+    echo "警告：未找到 mvn，跳过编译修复" >&2
+  elif [ ! -d "$SOURCES" ]; then
+    echo "警告：没有可用源码，跳过编译修复" >&2
+  else
+    run_compile_fixes
+  fi
+fi
+
 # 生成索引
 INDEX="$OUT/INDEX.md"
 {
@@ -510,6 +736,13 @@ INDEX="$OUT/INDEX.md"
   echo "- 混淆提示：$OBFUSCATION"
   if [ -n "$POM_PATH" ]; then
     echo "- Maven 工程：pom.xml（$DEP_COUNT 个依赖，本地仓库 local-repo/，资源 $RESOURCE_COUNT 个）"
+  fi
+  if [ "$FIX_RAN" -eq 1 ]; then
+    if [ "$FIX_DRY_RUN" -eq 1 ]; then
+      echo "- 编译修复：${FIX_BEFORE} → ${FIX_AFTER}（计划 ${FIX_APPLIED} 处，详见 compile-fixes.tsv）"
+    else
+      echo "- 编译修复：${FIX_BEFORE} → ${FIX_AFTER}（应用 ${FIX_APPLIED} 处，详见 compile-fixes.tsv）"
+    fi
   fi
   echo ""
   echo "## 入口候选"
@@ -544,4 +777,11 @@ if [ "$LIST_ONLY" -eq 0 ] && [ "$JAVA_COUNT" -gt 0 ]; then
 fi
 if [ -n "$POM_PATH" ]; then
   echo "Maven 工程：${POM_PATH}（依赖 ${DEP_COUNT} 个，资源 ${RESOURCE_COUNT} 个，Lombok 清理 ${LOMBOK_COUNT} 个文件）"
+fi
+if [ "$FIX_RAN" -eq 1 ]; then
+  if [ "$FIX_DRY_RUN" -eq 1 ]; then
+    echo "编译修复：${FIX_BEFORE} → ${FIX_AFTER}（计划修改 ${FIX_APPLIED} 处，详见 ${OUT}/compile-fixes.tsv）"
+  else
+    echo "编译修复：${FIX_BEFORE} → ${FIX_AFTER}（应用 ${FIX_APPLIED} 处，详见 ${OUT}/compile-fixes.tsv）"
+  fi
 fi

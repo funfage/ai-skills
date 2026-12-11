@@ -1,7 +1,7 @@
 ---
 name: hx-java-decompile
 description: 离线反编译 jar/war/aar/class，输出可读 Java 源码、类清单、包结构和入口候选；支持变量改名和可选的大模型辅助命名。用户说反编译 jar、看 jar 源码、分析三方 SDK 或遗留包时使用。
-version: 0.5.0
+version: 0.5.1
 schema_version: "1.0"
 template_version: 0.2.0
 runtime: python3
@@ -73,8 +73,8 @@ python3.12 scripts/decompile.py app.jar -o decompile-output --with-deps --decomp
 python3.12 scripts/decompile.py app.jar -o decompile-output --fix-compile
 # 只看修复计划，不改源码
 python3.12 scripts/decompile.py app.jar -o decompile-output --fix-dry-run
-# 无 Python 环境：纯 Shell 一键反编译
-bash scripts/decompile.sh app.jar decompile-output
+# 无 Python 环境：纯 Shell 一键反编译（同样支持 --with-deps / --fix-compile）
+bash scripts/decompile.sh app.jar decompile-output --fix-compile
 ```
 
 输出：
@@ -145,6 +145,8 @@ mvn -o compile              # 仅当依赖已通过 install-to-m2.sh 装入 ~/.m
 - `--fix-dry-run` 只输出计划，不改源码；
 - 所有改动只涉及类型标注和泛型转型，不改变语句结构和运行时行为。
 
+Shell 版提供相同的 `--fix-compile` / `--fix-dry-run`，规则与 Python 版一致，修复记录为 `compile-fixes.tsv`（制表符分隔），错误数增加时同样整批回滚。两版规则需同步维护。
+
 ## 无 Python 环境（纯 Shell）
 
 适用：本地只有 JDK 和 Bash，没有 Python、也没有大模型。
@@ -162,7 +164,8 @@ bash scripts/decompile.sh app.jar [输出目录] --java /path/to/java --cfr /pat
 - 支持单个 `.class`、含空格的路径；
 - `--with-deps` 同样生成根目录 `pom.xml`、`local-repo/`、`resources/`、`install-to-m2.sh`，并清理 Lombok；
 - 默认清理 `unpacked/`，需要时加 `--keep-unpacked`；
-- 不支持 `--readable`、LLM 导出/导入、护栏校验和 `--fix-compile`，需要这些能力时改用 Python 版。
+- 支持 `--with-deps`（依赖解析、`pom.xml`、`local-repo`、资源复制、Lombok 清理）和 `--fix-compile`（同样的四类编译修复规则，报告为 `compile-fixes.tsv`）；
+- 不支持 `--readable`、LLM 导出/导入和护栏校验，需要这些能力时改用 Python 版。
 
 ## 可读性处理（低风险）
 
@@ -284,7 +287,7 @@ javap -p -c out/unpacked/com/example/Main.class
 
 ## 版本
 
-- skill：0.5.0
+- skill：0.5.1
 - schema：1.0
 - 模板：0.2.0
 - 反编译引擎：CFR 0.152（内置，MIT）

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 AUTO_NAME = re.compile(r"^(var|arg)\d+$")
 IDENT_PATTERN = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
 KEYWORDS = {
