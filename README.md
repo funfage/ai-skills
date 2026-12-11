@@ -8,6 +8,7 @@
 skills/
   hx-code-review/          代码评审 skill
   hx-impact-analysis/      影响范围分析 skill
+  hx-java-decompile/       离线 jar 反编译与结构索引 skill
 shared/                 公共脚本、模板和文档
 scripts/                仓库级校验与打包入口
 .github/workflows/      CI
@@ -48,6 +49,11 @@ make package SKILL=hx-impact-analysis
   --repo /path/to/java-project \
   --flow flow.yaml \
   --out flow-output
+
+# jar 包反编译（内置 CFR，可离线）
+python3.12 skills/hx-java-decompile/scripts/decompile.py app.jar -o decompile-output
+# 额外产出可读源码（只改变量名，带护栏校验）
+python3.12 skills/hx-java-decompile/scripts/decompile.py app.jar -o decompile-output --readable
 ```
 
 ## 输出

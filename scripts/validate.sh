@@ -8,7 +8,7 @@ if [ ! -x "$PYTHON" ]; then
   PYTHON="python3.12"
 fi
 
-SKILLS=(hx-code-review hx-impact-analysis)
+SKILLS=(hx-code-review hx-impact-analysis hx-java-decompile)
 
 echo "[1/3] 编译检查"
 for skill in "${SKILLS[@]}"; do

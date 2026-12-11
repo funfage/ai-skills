@@ -1,0 +1,204 @@
+---
+name: hx-java-decompile
+description: 离线反编译 jar/war/aar/class，输出可读 Java 源码、类清单、包结构和入口候选；支持变量改名和可选的大模型辅助命名。用户说反编译 jar、看 jar 源码、分析三方 SDK 或遗留包时使用。
+version: 0.2.1
+schema_version: "1.0"
+template_version: 0.2.0
+runtime: python3
+dependencies: []
+---
+
+# hx-java-decompile
+
+## 一句话说明
+
+输入一个没有源码的 jar 包，输出可读的 Java 源码、类清单和结构索引，供后续定位接口、加解密、校验逻辑或依赖冲突。
+
+## 平台执行方式
+
+平台以本 `SKILL.md` 为准，不需要额外的 `skill.yaml`。
+
+- **支持 Python**：执行 `scripts/decompile.py`，一次完成解包、反编译和索引；
+- **不支持 Python**：按“手工执行”一节的命令直接调用技能内置的 `vendor/cfr.jar`；
+- **只有大模型、没有文件系统**：本技能不适用，需要先由平台提供 jar 文件或反编译产物。
+
+技能内置 CFR 0.152（`vendor/cfr.jar`，MIT 协议），全程离线，不访问外网。运行环境只要求 JDK 17+。
+
+## 何时使用
+
+- 分析三方 SDK、中间件客户端、加密机的 Java 包，确认版本、接口和实现；
+- 接手无源码的遗留系统，需要还原业务逻辑和调用链；
+- 排查依赖冲突：确认某个类到底来自哪个 jar、内部实现是什么；
+- 分析被 ProGuard/Allatori 混淆的 Java 包，先恢复结构再定位关键逻辑。
+
+不适用：
+
+- Android APK/DEX 直接分析（先用 jadx 转成 jar，再用本技能）；
+- .NET 程序集、C/C++ 原生库；
+- 壳加固样本，需要先脱壳拿到标准 class，再进入本技能。
+
+## 输入
+
+| 参数 | 必填 | 默认 | 说明 |
+|---|---|---|---|
+| input | 是 | - | `.jar`、`.war`、`.ear`、`.zip`、`.aar`、`.class` |
+| out | 否 | `decompile-output` | 输出目录 |
+| list_only | 否 | false | 只解包和生成索引，不反编译，适合大包先摸底 |
+| cfr | 否 | `vendor/cfr.jar` | CFR 路径，可用环境变量 `CFR_JAR` 覆盖 |
+| java | 否 | `JAVA_HOME` 或 PATH | java 可执行文件路径 |
+| max_packages | 否 | 15 | 索引中展示的顶层包数量 |
+| readable | 否 | false | 额外产出 `sources-readable/`：规则改名 + 护栏校验 |
+| keep_comments | 否 | false | 保留 CFR 行号注释 |
+| llm_export | 否 | - | 导出模型改名请求包，如 `out/llm-request.json` |
+| llm_import | 否 | - | 导入模型返回的改名映射，支持单个 JSON 或多个 JSON 所在目录 |
+
+## 执行
+
+```bash
+python3.12 scripts/decompile.py app.jar -o decompile-output
+python3.12 scripts/decompile.py app.jar -o decompile-output --list-only
+python3.12 scripts/decompile.py app.jar -o decompile-output --readable
+python3.12 scripts/decompile.py app.jar -o decompile-output --readable --llm-export out/llm-request.json
+python3.12 scripts/decompile.py app.jar -o decompile-output --readable --llm-import out/llm-map.json
+```
+
+输出：
+
+```text
+decompile-output/
+  INDEX.md               # 类数、字节码版本、Main-Class、入口候选、顶层包、混淆提示
+  decompile.json         # 结构化元数据，含 fat jar/多版本/签名/内嵌 jar/警告/可读性统计
+  classes.txt            # 全部类路径清单
+  sources/               # CFR 还原的 Java 源码，只读
+  sources-readable/      # 白名单变换后的源码，仅改标识符
+  readable-report.json   # 每个文件改了哪些名字、校验结果、回滚原因
+  llm-request.json       # --llm-export 生成
+  .rename-cache.json     # 模型改名映射缓存，重复分析复用
+  unpacked/              # 解包内容，用于 javap 交叉验证
+  cfr.log                # CFR 执行日志
+```
+
+## 可读性处理（低风险）
+
+### 规则
+
+1. 原始 `sources/` 永不被覆盖，所有改写只写 `sources-readable/`；
+2. 只允许三类改动：按类型重命名 `varN`/`argN`、按用法推导名字（`setPaperId(var2)` → `paperId`）、删除行号注释；
+3. 每个文件改写后必须通过护栏校验，否则整文件回滚：
+   - 字符串/数字/字符字面量序列不变；
+   - 标识符替换为占位符后的 token 序列不变；
+   - 只允许标识符名称变化。
+4. 不允许改方法体、控制流、条件判断，不允许把 `Iterator` 循环改成 for-each；
+5. 同名冲突直接跳过，不硬改。
+
+### 模型接入（可选，skill 方式）
+
+脚本不联网、不调用 API，模型通过 skill 流程参与：
+
+1. `--llm-export out/llm-request.json`：导出精简请求，只含类名、方法签名、`varN` 声明和用法片段；
+2. 模型只返回 JSON 映射，不得返回代码、补丁或解释：
+   ```json
+   {"com.exam.JudgeService": {"var2": "questionIds"}}
+   ```
+3. `--llm-import out/llm-map.json`：脚本校验「类存在、旧名确实是该类变量、新名合法且无冲突」，非法条目直接丢弃；
+4. 映射写入 `.rename-cache.json`，后续反编译自动复用，不重复询问模型；
+5. 模型不可用或超时不阻塞主流程，规则命名结果照常产出，报告标记 `llm_status`。
+
+最小示例：
+
+```bash
+# 1. 反编译并导出待命名变量
+python3.12 scripts/decompile.py app.jar -o out --readable --llm-export out/llm-request.json
+# 2. 模型读取 out/llm-request.json，只输出映射，保存为 out/llm-map.json
+# 3. 导入映射（也可传包含多个映射文件的目录）
+python3.12 scripts/decompile.py app.jar -o out --readable --llm-import out/llm-map.json
+```
+
+## 分析流程
+
+### 1. 先看索引，不要一上来读源码
+
+读 `INDEX.md` 确认四件事：类数量、字节码版本、入口候选、是否混淆。大包先跑 `--list-only`，确认结构值得展开再反编译。
+
+### 2. 定位入口和关键类
+
+- `Main-Class` 是启动类，直接从 `sources/` 里读；
+- 服务端包没有 Main-Class 时，从配置文件和框架注解入手：`@RestController`、`@RequestMapping`、`@Service`、`@Configuration`；
+- 从字符串常量切入最有效：`grep -rn "http" sources/ | head`、`grep -rn "decrypt\|encrypt\|sign" sources/`；
+- 需要看某个方法真实调用时，用 `javap` 对 `unpacked/` 下的 class 交叉验证：
+
+```bash
+javap -p -c unpacked/com/example/Main.class
+```
+
+### 3. 处理 Spring Boot fat jar
+
+fat jar 的业务类在 `BOOT-INF/classes/`，依赖在 `BOOT-INF/lib/*.jar`。本技能默认只反编译主包业务类；需要看某个依赖时，单独把该 jar 取出来再跑一次：
+
+```bash
+unzip -p app.jar BOOT-INF/lib/xxx-1.0.0.jar > /tmp/xxx.jar
+python3.12 scripts/decompile.py /tmp/xxx.jar -o decompile-xxx
+```
+
+### 4. 处理混淆
+
+`INDEX.md` 中混淆占比超过 30% 时，类名基本是 `a`、`b`、`c`，不要按名字找逻辑：
+
+1. 先 `grep` 明文提示语、URL、错误码、配置键，找到引用它的类；
+2. 沿调用链反向恢复语义，把关键类在 `decompile.json` 之外单独记一份「混淆名 → 业务含义」对照；
+3. 字符串加密（Allatori 的 `StringEncryptor`、ZKM 的 `com.zelix.*`）需要先定位解密算法，静态复刻或用 JDB 动态取明文；
+4. 有加固壳（JD-GUI 打开空白、`javap` 报文件头异常）时先脱壳，本技能只处理标准 class。
+
+### 5. 校验反编译结果
+
+反编译不是无损还原，以下情况必须对照 `javap -c -p` 字节码确认：
+
+- 语法错乱、`goto`/label 混乱：控制流被优化；
+- 出现 `lambda$xxx$0` 合成方法：读 `javap -v -p` 的 BootstrapMethods 表；
+- Multi-Release jar：同一类在 `META-INF/versions/N/` 下有多份，按目标 JDK 选层；
+- `javap` 报 `unsupported class file version`：class 版本高于本机 JDK，需要装更新的 JDK；
+- 还原出的 `.java` 数量少于 class 数量是正常的：`$Builder`、`$1` 这类内部类会被合并到外部类文件中。
+
+## 手工执行
+
+Python 不可用时，用内置 CFR 直接反编译：
+
+```bash
+mkdir -p out/unpacked out/sources
+unzip -o app.jar -d out/unpacked
+java -jar vendor/cfr.jar app.jar --outputdir out/sources
+jar tf app.jar | head -50
+unzip -p app.jar META-INF/MANIFEST.MF
+```
+
+单个类：
+
+```bash
+java -jar vendor/cfr.jar out/unpacked/com/example/Main.class --outputdir out/sources
+javap -p -c out/unpacked/com/example/Main.class
+```
+
+## 降级
+
+| 情况 | 行为 |
+|---|---|
+| 没有 java / JDK 版本过低 | 停止，提示安装 JDK 17+ 或用 `--java` 指定 |
+| Python 不可用 | 走“手工执行”，CFR 仍然离线可用 |
+| 包太大（类数超过 2 万） | 先 `--list-only`，再按包范围拆分 jar 分批反编译 |
+| CFR 部分类失败 | 保留已产出源码，失败清单看 `cfr.log`，关键类换 CFR 单独重试 |
+| 输出为空 | 判断是否为加固包或 class 版本过高，给出结论而不是猜测 |
+
+## 边界
+
+- 只做静态反编译，不做动态调试、脱壳和破解；
+- 不自动修改业务代码；
+- 可读性处理只改标识符，不修方法体、控制流和业务逻辑；
+- 反编译结果与原语义可能存在差异，涉及授权、加密、签名的结论必须标注「需字节码/动态验证」；
+- 分析结论必须给出类名、方法名和文件路径作为证据。
+
+## 版本
+
+- skill：0.2.1
+- schema：1.0
+- 模板：0.2.0
+- 反编译引擎：CFR 0.152（内置，MIT）
