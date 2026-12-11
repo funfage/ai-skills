@@ -1,7 +1,7 @@
 ---
 name: hx-java-decompile
 description: 离线反编译 jar/war/aar/class，输出可读 Java 源码、类清单、包结构和入口候选；支持变量改名和可选的大模型辅助命名。用户说反编译 jar、看 jar 源码、分析三方 SDK 或遗留包时使用。
-version: 0.4.0
+version: 0.5.0
 schema_version: "1.0"
 template_version: 0.2.0
 runtime: python3
@@ -53,6 +53,9 @@ dependencies: []
 | llm_import | 否 | - | 导入模型返回的改名映射，支持单个 JSON 或多个 JSON 所在目录 |
 | with_deps | 否 | false | 解析内嵌依赖，生成可编译 Maven 工程和本地仓库 |
 | decompile_deps | 否 | - | 按文件名子串反编译依赖，逗号分隔，如 `spring-core,mybatis` |
+| fix_compile | 否 | false | 编译并自动修复泛型擦除导致的类型错误，自动启用 `with_deps` |
+| fix_dry_run | 否 | false | 只输出修复计划，不修改源码 |
+| keep_unpacked | 否 | false | 保留 `unpacked/`，默认处理后清理 |
 
 ## 执行
 
@@ -66,6 +69,10 @@ python3.12 scripts/decompile.py app.jar -o decompile-output --readable --llm-imp
 python3.12 scripts/decompile.py app.jar -o decompile-output --with-deps
 # 同时按需反编译指定依赖
 python3.12 scripts/decompile.py app.jar -o decompile-output --with-deps --decompile-deps spring-core,mybatis
+# 生成工程后编译，并自动修复泛型擦除导致的可安全修复错误
+python3.12 scripts/decompile.py app.jar -o decompile-output --fix-compile
+# 只看修复计划，不改源码
+python3.12 scripts/decompile.py app.jar -o decompile-output --fix-dry-run
 # 无 Python 环境：纯 Shell 一键反编译
 bash scripts/decompile.sh app.jar decompile-output
 ```
@@ -77,15 +84,20 @@ decompile-output/
   INDEX.md               # 类数、字节码版本、Main-Class、入口候选、顶层包、混淆提示
   decompile.json         # 结构化元数据，含 fat jar/多版本/签名/内嵌 jar/警告/可读性统计
   classes.txt            # 全部类路径清单
-  sources/               # CFR 还原的 Java 源码，只读
-  sources-readable/      # 白名单变换后的源码，仅改标识符
+  sources/               # CFR 还原的 Java 源码
+  sources-readable/      # 使用 --readable 时唯一保留的源码目录，sources/ 会被清理
   sources-deps/          # --decompile-deps 按需还原的依赖源码
   readable-report.json   # 每个文件改了哪些名字、校验结果、回滚原因
-  dependencies.json      # 依赖坐标、来源和统计
-  project/               # --with-deps 生成的可编译 Maven 工程
+  dependencies.json      # Python 版依赖坐标、来源和统计
+  dependencies.tsv       # Shell 版依赖坐标、来源
+  pom.xml                # --with-deps 生成的可编译 Maven 工程
+  compile-fixes.json     # --fix-compile 的修复记录、剩余错误和风险级别
+  local-repo/            # 依赖的本地 Maven 仓库
+  resources/             # 从业务目录复制出的非 class 资源
+  install-to-m2.sh       # 可选：把依赖装进 ~/.m2
   llm-request.json       # --llm-export 生成
   .rename-cache.json     # 模型改名映射缓存，重复分析复用
-  unpacked/              # 解包内容，用于 javap 交叉验证
+  unpacked/              # 仅 --keep-unpacked 时保留
   cfr.log                # CFR 执行日志
 ```
 
@@ -95,17 +107,17 @@ decompile-output/
 
 1. 扫描 `BOOT-INF/lib`、`WEB-INF/lib` 下的依赖 jar；
 2. 优先读 `META-INF/maven/**/pom.properties` 获取准确坐标，缺失时退回 manifest，再退回文件名，并在 `dependencies.json` 标记来源；
-3. 把依赖按 Maven 本地仓库布局写入 `project/local-repo/`，生成 `project/pom.xml`，无需联网即可解析；
+3. 把依赖按 Maven 本地仓库布局写入 `local-repo/`，在输出根目录生成 `pom.xml`，来源目录固定为 `sources/` 或 `sources-readable/`；
 4. 反编译时把依赖拼成 `--extraclasspath`，提升继承、泛型相关代码的还原质量；
-5. 复制 `BOOT-INF/classes`（或 `WEB-INF/classes`）下的非 class 文件到 `project/src/main/resources/`；
-6. 复制源码到 `project/src/main/java/`，同时删除 Lombok import 和注解（反编译代码已包含生成后的方法，保留注解反而编译冲突）；
-7. 生成 `project/install-to-m2.sh`，可选把依赖装进 `~/.m2`。
+5. 复制业务目录下的非 class 文件到 `resources/`；
+6. 清理源码中的 Lombok import 和 `@Generated`（反编译代码已包含生成后的方法，保留注解反而编译冲突）；
+7. 生成 `install-to-m2.sh`，可选把依赖装进 `~/.m2`。
 
 编译：
 
 ```bash
-cd decompile-output/project
-mvn compile                 # 依赖走 project/local-repo
+cd decompile-output
+mvn compile                 # 依赖走 local-repo
 mvn -o compile              # 仅当依赖已通过 install-to-m2.sh 装入 ~/.m2
 ```
 
@@ -116,12 +128,30 @@ mvn -o compile              # 仅当依赖已通过 install-to-m2.sh 装入 ~/.m
 - 依赖坐标来自 manifest 或文件名时可能不准确，已在 `dependencies.json` 标注 `source`；
 - 编译需要本机已有 Maven 及编译器插件；离线环境请先准备插件缓存。
 
+### 编译修复（--fix-compile）
+
+生成工程后执行 `mvn compile`，只按白名单修复泛型擦除导致的错误：
+
+| 规则 | 触发条件 | 改动 | 风险 |
+|---|---|---|---|
+| `generic-object-to-t` | `new Wrapper<Object>` 出现在返回 `Wrapper<T>` 的方法 | 改为 `new Wrapper<T>` | 安全 |
+| `object-cast-to-t` | `Object` 无法转换为 `T` | 补 `(T)` 转型 | unchecked |
+| `tomap-cast` | `Collectors.toMap` 推断为 `Object`，目标是 `Map<K,V>` | 补 `(Map<K,V>)` 转型 | unchecked |
+| `widen-collection-args` | 泛型推断上下界冲突 | 把局部集合的类型参数放宽到目标类型 | 安全 |
+
+- 每处改动写入 `compile-fixes.json`，包含文件、行号、原代码、新代码和风险级别；
+- 修完重新编译；如果错误数增加，自动全部回滚；
+- `cannot find symbol`、原始类型导致的 lambda 推断错误不在白名单，保留为 `unresolved`，需人工处理；
+- `--fix-dry-run` 只输出计划，不改源码；
+- 所有改动只涉及类型标注和泛型转型，不改变语句结构和运行时行为。
+
 ## 无 Python 环境（纯 Shell）
 
 适用：本地只有 JDK 和 Bash，没有 Python、也没有大模型。
 
 ```bash
 bash scripts/decompile.sh app.jar [输出目录]
+bash scripts/decompile.sh app.jar [输出目录] --with-deps
 bash scripts/decompile.sh app.jar [输出目录] --list-only
 bash scripts/decompile.sh app.jar [输出目录] --java /path/to/java --cfr /path/to/cfr.jar
 ```
@@ -130,13 +160,15 @@ bash scripts/decompile.sh app.jar [输出目录] --java /path/to/java --cfr /pat
 - 产出：`INDEX.md`、`classes.txt`、`entry-candidates.txt`、`sources/`、`decompile.log`；
 - fat jar / war / aar 处理与 Python 版一致：只反编译业务类，统计内嵌依赖 jar；
 - 支持单个 `.class`、含空格的路径；
-- 不支持 `--readable`、LLM 导出/导入、护栏校验和 `--with-deps`，需要这些能力时改用 Python 版。
+- `--with-deps` 同样生成根目录 `pom.xml`、`local-repo/`、`resources/`、`install-to-m2.sh`，并清理 Lombok；
+- 默认清理 `unpacked/`，需要时加 `--keep-unpacked`；
+- 不支持 `--readable`、LLM 导出/导入、护栏校验和 `--fix-compile`，需要这些能力时改用 Python 版。
 
 ## 可读性处理（低风险）
 
 ### 规则
 
-1. 原始 `sources/` 永不被覆盖，所有改写只写 `sources-readable/`；
+1. 改写只发生在 `sources-readable/`；`--readable` 完成后会清理 `sources/`，原始字节码仍在 jar 内，随时可重新反编译；
 2. 只允许三类改动：按类型重命名 `varN`/`argN`、按用法推导名字（`setPaperId(var2)` → `paperId`）、删除行号注释；
 3. 每个文件改写后必须通过护栏校验，否则整文件回滚：
    - 字符串/数字/字符字面量序列不变；
@@ -176,7 +208,7 @@ python3.12 scripts/decompile.py app.jar -o out --readable --llm-import out/llm-m
 
 ### 2. 定位入口和关键类
 
-- `Main-Class` 是启动类，直接从 `sources/` 里读；
+- `Main-Class` 是启动类，直接从 `sources/`（或 `sources-readable/`）里读；
 - 服务端包没有 Main-Class 时，从配置文件和框架注解入手：`@RestController`、`@RequestMapping`、`@Service`、`@Configuration`；
 - 从字符串常量切入最有效：`grep -rn "http" sources/ | head`、`grep -rn "decrypt\|encrypt\|sign" sources/`；
 - 需要看某个方法真实调用时，用 `javap` 对 `unpacked/` 下的 class 交叉验证：
@@ -252,7 +284,7 @@ javap -p -c out/unpacked/com/example/Main.class
 
 ## 版本
 
-- skill：0.4.0
+- skill：0.5.0
 - schema：1.0
 - 模板：0.2.0
 - 反编译引擎：CFR 0.152（内置，MIT）

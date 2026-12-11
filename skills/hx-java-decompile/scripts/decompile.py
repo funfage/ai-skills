@@ -15,7 +15,9 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-SKILL_VERSION = "0.4.0"
+from compile_fix import fix_compile, write_report
+
+SKILL_VERSION = "0.5.0"
 SKILL_DIR = Path(__file__).resolve().parent.parent
 ARCHIVE_SUFFIXES = {".jar", ".war", ".ear", ".aar", ".zip"}
 OBFUSCATED_NAME = re.compile(r"^[A-Za-z]{1,2}(\$\d+)?$")
@@ -446,7 +448,7 @@ def project_pom(
         f"    <sourceDirectory>{source_directory}</sourceDirectory>",
         "    <resources>",
         "      <resource>",
-        "        <directory>src/main/resources</directory>",
+        "        <directory>resources</directory>",
         "      </resource>",
         "    </resources>",
         "  </build>",
@@ -495,24 +497,19 @@ def strip_lombok(text: str) -> tuple[str, bool, bool]:
     return updated, True, "lombok." in updated
 
 
-def prepare_build_sources(source_root: Path, target: Path) -> dict:
-    """复制源码到工程内，并去掉会导致编译失败的 Lombok 引用。"""
-    copied = 0
+def strip_lombok_in_tree(source_root: Path) -> dict:
+    """就地删除 Lombok 引用；用于可读源码或 CFR 产物目录。"""
     stripped = 0
     residual: list[str] = []
     for path in sorted(source_root.rglob("*.java")):
-        relative = path.relative_to(source_root)
         text = path.read_text(encoding="utf-8", errors="replace")
         updated, changed, left = strip_lombok(text)
         if changed:
+            path.write_text(updated, encoding="utf-8")
             stripped += 1
         if left:
-            residual.append(relative.as_posix())
-        destination = target / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(updated, encoding="utf-8")
-        copied += 1
-    return {"copied": copied, "lombok_stripped": stripped, "residual_lombok": residual[:20]}
+            residual.append(path.relative_to(source_root).as_posix())
+    return {"lombok_stripped": stripped, "residual_lombok": residual[:20]}
 
 
 def generate_project(
@@ -522,26 +519,28 @@ def generate_project(
     source_root: Path,
     artifact: str,
 ) -> dict:
-    project_dir = out_dir / "project"
-    project_dir.mkdir(parents=True, exist_ok=True)
     unique = unique_dependencies(dependencies)
-    write_local_repo(project_dir, unique)
-    build_sources = prepare_build_sources(source_root, project_dir / "src" / "main" / "java")
-    pom = project_pom(artifact, java_release(class_root), unique, "src/main/java")
-    (project_dir / "pom.xml").write_text(pom, encoding="utf-8")
-    script = project_dir / "install-to-m2.sh"
+    write_local_repo(out_dir, unique)
+    lombok = strip_lombok_in_tree(source_root)
+    source_directory = (
+        source_root.relative_to(out_dir).as_posix() if out_dir in source_root.parents else str(source_root)
+    )
+    pom = project_pom(artifact, java_release(class_root), unique, source_directory)
+    (out_dir / "pom.xml").write_text(pom, encoding="utf-8")
+    script = out_dir / "install-to-m2.sh"
     script.write_text(install_script(unique), encoding="utf-8")
     script.chmod(0o755)
     resource_count = 0
     if class_root is not None and class_root.is_dir():
-        resource_count = copy_resources(class_root, project_dir / "src" / "main" / "resources")
+        resource_count = copy_resources(class_root, out_dir / "resources")
     return {
-        "project_dir": project_dir,
+        "project_dir": out_dir,
+        "pom": out_dir / "pom.xml",
+        "source_root": source_root,
         "dependency_count": len(unique),
         "resource_count": resource_count,
-        "source_count": build_sources["copied"],
-        "lombok_stripped": build_sources["lombok_stripped"],
-        "residual_lombok": build_sources["residual_lombok"],
+        "lombok_stripped": lombok["lombok_stripped"],
+        "residual_lombok": lombok["residual_lombok"],
     }
 
 
@@ -611,8 +610,11 @@ def write_index(path: Path, info: dict, meta: dict) -> None:
         "",
         "## 产物",
         "",
-        "- `sources/`：CFR 还原的 Java 源码",
     ]
+    if meta.get("source_root") == "sources-readable":
+        lines.append("- `sources-readable/`：可读源码（原始 sources 已清理）")
+    else:
+        lines.append("- `sources/`：CFR 还原的 Java 源码")
     if meta.get("unpacked", "-") != "-":
         lines.append(f"- `{meta['unpacked']}/`：解包内容，可用于 `javap` 交叉验证")
     lines += [
@@ -622,8 +624,8 @@ def write_index(path: Path, info: dict, meta: dict) -> None:
     ]
     if meta.get("project"):
         lines.append(
-            f"- `project/`：可编译 Maven 工程（{meta.get('dependency_count', 0)} 个依赖，"
-            "依赖已放入 `project/local-repo/`）"
+            f"- `pom.xml`：可编译 Maven 工程（{meta.get('dependency_count', 0)} 个依赖，"
+            "依赖在 `local-repo/`，资源在 `resources/`）"
         )
         lines.append("- `dependencies.json`：依赖坐标与来源（pom.properties / manifest / 文件名推断）")
     if meta.get("decompiled_deps"):
@@ -650,12 +652,21 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="按文件名子串反编译指定依赖，逗号分隔，如 spring-core,mybatis",
     )
+    parser.add_argument("--keep-unpacked", action="store_true", help="保留 unpacked 解包目录，默认处理后清理")
+    parser.add_argument(
+        "--fix-compile",
+        action="store_true",
+        help="生成工程后编译，并修复泛型擦除导致的可安全修复错误（自动启用 --with-deps）",
+    )
+    parser.add_argument("--fix-dry-run", action="store_true", help="只输出编译修复计划，不修改源码")
     parser.add_argument("--quiet", action="store_true", help="只输出最终产物路径")
     return parser
 
 
 def main() -> int:
     args = build_parser().parse_args()
+    if args.fix_compile or args.fix_dry_run:
+        args.with_deps = True
     input_path = Path(args.input).expanduser().resolve()
     if not input_path.is_file():
         print(f"输入文件不存在：{input_path}", file=sys.stderr)
@@ -837,6 +848,20 @@ def main() -> int:
                     "以下文件仍有 Lombok 引用，可能编译失败："
                     + ", ".join(project_result["residual_lombok"][:5])
                 )
+            if args.fix_compile or args.fix_dry_run:
+                fix_result = fix_compile(
+                    project_result["project_dir"],
+                    project_result["source_root"],
+                    dry_run=args.fix_dry_run,
+                )
+                write_report(out_dir, fix_result)
+                line = (
+                    f"编译修复：{fix_result['status']}，错误 "
+                    f"{fix_result.get('before', 0)} → {fix_result.get('after', 0)}"
+                )
+                print(line)
+                if fix_result.get("reason"):
+                    print(f"说明：{fix_result['reason']}")
         else:
             warnings.append("未能生成 Maven 工程：没有可用的 Java 源码")
 
@@ -868,6 +893,18 @@ def main() -> int:
                 }
             )
 
+    if args.readable and (out_dir / "sources-readable").is_dir() and (out_dir / "sources").is_dir():
+        shutil.rmtree(out_dir / "sources")
+
+    if not args.keep_unpacked:
+        for name in ("unpacked", "unpacked-classes", "classes-bundle.jar"):
+            target = out_dir / name
+            if target.is_dir():
+                shutil.rmtree(target)
+            elif target.exists():
+                target.unlink()
+        unpacked_name = "-"
+
     meta = {
         "skill": "hx-java-decompile",
         "skill_version": SKILL_VERSION,
@@ -878,6 +915,11 @@ def main() -> int:
         "out": str(out_dir),
         "unpacked": unpacked_name,
         "decompile_scope": decompile_scope,
+        "source_root": (
+            "sources-readable"
+            if args.readable and (out_dir / "sources-readable").is_dir()
+            else "sources"
+        ),
         "dependencies": dependency_stats,
         "dependency_count": dependency_stats["resolved"] if args.with_deps else None,
         "project": str(project_result["project_dir"]) if project_result else "",
@@ -911,7 +953,8 @@ def main() -> int:
             print(f"提示：{warning}")
         print(f"索引：{out_dir / 'INDEX.md'}")
         if not args.list_only:
-            print(f"源码：{out_dir / 'sources'}")
+            source_name = "sources-readable" if (out_dir / "sources-readable").is_dir() else "sources"
+            print(f"源码：{out_dir / source_name}")
         if readable_report:
             stats = readable_report["stats"]
             print(
@@ -922,7 +965,7 @@ def main() -> int:
                 print(f"LLM 请求包：{Path(args.llm_export).expanduser()}")
         if project_result:
             print(
-                f"可编译工程：{project_result['project_dir']}"
+                f"Maven 工程：{project_result['pom']}"
                 f"（依赖 {project_result['dependency_count']} 个，资源 {project_result['resource_count']} 个，"
                 f"Lombok 清理 {project_result['lombok_stripped']} 个文件）"
             )

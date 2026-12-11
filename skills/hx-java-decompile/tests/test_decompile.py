@@ -55,7 +55,7 @@ class ListOnlyTest(unittest.TestCase):
             self.assertEqual(data["entry_candidates"], ["com/demo/Main.class"])
             self.assertEqual(data["obfuscated_classes"], 1)
             self.assertIn("Java 11", data["java_version_hint"])
-            self.assertEqual(data["unpacked"], "unpacked")
+            self.assertEqual(data["unpacked"], "-")
 
     def test_fat_jar_detection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -88,7 +88,7 @@ class ListOnlyTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             data = json.loads((root / "out" / "decompile.json").read_text(encoding="utf-8"))
             self.assertEqual(data["class_count"], 1)
-            self.assertEqual(data["unpacked"], "unpacked-classes")
+            self.assertEqual(data["unpacked"], "-")
 
     def test_missing_input(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

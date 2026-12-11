@@ -9,6 +9,8 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 INPUT=""
 OUT=""
 LIST_ONLY=0
+WITH_DEPS=0
+KEEP_UNPACKED=0
 JAVA_BIN="${JAVA_HOME:+$JAVA_HOME/bin/java}"
 if [ -z "$JAVA_BIN" ]; then
   JAVA_BIN="java"
@@ -25,6 +27,8 @@ usage() {
   -l, --list-only  只解包并生成索引，不反编译
   --java PATH      java 可执行文件
   --cfr PATH       cfr.jar 路径
+  --with-deps      解析内嵌依赖，生成 pom.xml、local-repo 和 resources
+  --keep-unpacked  保留 unpacked 解包目录
   -h, --help       显示帮助
 EOF
 }
@@ -32,6 +36,83 @@ EOF
 fail() {
   echo "错误：$*" >&2
   exit 2
+}
+
+sanitize_coord() {
+  printf '%s' "$1" | sed 's/[^A-Za-z0-9._-]/-/g' | sed 's/--*/-/g' | sed 's/^[.-]*//; s/[.-]*$//'
+}
+
+# 输出：jar路径<TAB>groupId<TAB>artifactId<TAB>version<TAB>来源
+parse_dependency() {
+  jar="$1"
+  group=""
+  artifact=""
+  version=""
+  origin=""
+  prop=$(unzip -Z1 "$jar" 2>/dev/null | grep -E '^META-INF/maven/[^/]+/[^/]+/pom\.properties$' | head -1 || true)
+  if [ -n "$prop" ]; then
+    data=$(unzip -p "$jar" "$prop" 2>/dev/null | tr -d '\r' || true)
+    group=$(printf '%s\n' "$data" | sed -n 's/^groupId=//p' | head -1)
+    artifact=$(printf '%s\n' "$data" | sed -n 's/^artifactId=//p' | head -1)
+    version=$(printf '%s\n' "$data" | sed -n 's/^version=//p' | head -1)
+    if [ -n "$group" ] && [ -n "$artifact" ] && [ -n "$version" ]; then
+      origin="pom.properties"
+    fi
+  fi
+  if [ -z "$origin" ]; then
+    manifest=$(unzip -p "$jar" META-INF/MANIFEST.MF 2>/dev/null | tr -d '\r' || true)
+    if [ -n "$manifest" ]; then
+      bundle=$(printf '%s\n' "$manifest" | sed -n 's/^Bundle-SymbolicName: *//p' | head -1 | cut -d';' -f1)
+      bundle_version=$(printf '%s\n' "$manifest" | sed -n 's/^Bundle-Version: *//p' | head -1)
+      title=$(printf '%s\n' "$manifest" | sed -n 's/^Implementation-Title: *//p' | head -1)
+      impl_version=$(printf '%s\n' "$manifest" | sed -n 's/^Implementation-Version: *//p' | head -1)
+      if [ -n "$bundle" ]; then
+        artifact="$bundle"
+        version="$bundle_version"
+      else
+        artifact="$title"
+        version="$impl_version"
+      fi
+      if [ -n "$artifact" ] && [ -n "$version" ]; then
+        group="local"
+        origin="manifest"
+      fi
+    fi
+  fi
+  if [ -z "$origin" ]; then
+    stem=$(basename "$jar")
+    stem=${stem%.jar}
+    version=$(printf '%s' "$stem" | sed -E 's/^.*-([0-9][^-]*(-[A-Za-z0-9.]+)*)$/\1/')
+    artifact=$(printf '%s' "$stem" | sed -E 's/-[0-9][^-]*(-[A-Za-z0-9.]+)*$//')
+    if [ "$version" = "$stem" ]; then
+      version="0"
+      artifact="$stem"
+    fi
+    group="local"
+    origin="filename"
+  fi
+  group=$(sanitize_coord "${group:-local}")
+  artifact=$(sanitize_coord "${artifact:-dependency}")
+  version=$(sanitize_coord "${version:-0}")
+  printf '%s\t%s\t%s\t%s\t%s\n' "$jar" "$group" "$artifact" "$version" "$origin"
+}
+
+strip_lombok_tree() {
+  directory="$1"
+  count=0
+  while IFS= read -r file; do
+    if grep -q '^import lombok' "$file" 2>/dev/null; then
+      names=$(sed -n 's/^import lombok\.\([A-Za-z0-9_$]*\);.*/\1/p' "$file")
+      tmp="$file.tmp"
+      sed '/^import lombok\./d' "$file" > "$tmp"
+      for name in $names; do
+        sed -E "s/@${name}(\([^)]*\))?([^A-Za-z0-9_$]|$)/\2/g" "$tmp" > "$tmp.2" && mv "$tmp.2" "$tmp"
+      done
+      mv "$tmp" "$file"
+      count=$((count + 1))
+    fi
+  done < <(find "$directory" -name '*.java' 2>/dev/null)
+  echo "$count"
 }
 
 # 解析参数
@@ -55,6 +136,14 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || fail "--cfr 缺少参数"
       CFR_JAR="$2"
       shift 2
+      ;;
+    --with-deps)
+      WITH_DEPS=1
+      shift
+      ;;
+    --keep-unpacked)
+      KEEP_UNPACKED=1
+      shift
       ;;
     -h|--help)
       usage
@@ -165,6 +254,24 @@ if [ "$FORM" = "Spring Boot fat jar" ] || [ "$FORM" = "war" ]; then
   fi
 fi
 
+DEP_FILE="$OUT/dependencies.tsv"
+EXTRA_ARGS=""
+if [ "$WITH_DEPS" -eq 1 ]; then
+  : > "$DEP_FILE"
+  : > "$DEP_FILE.raw"
+  for libdir in "$UNPACKED/BOOT-INF/lib" "$UNPACKED/WEB-INF/lib"; do
+    [ -d "$libdir" ] || continue
+    find "$libdir" -maxdepth 1 -name '*.jar' -print | LC_ALL=C sort | while IFS= read -r jar; do
+      parse_dependency "$jar"
+    done >> "$DEP_FILE.raw"
+  done
+  awk -F'\t' '!seen[$2 FS $3 FS $4]++' "$DEP_FILE.raw" > "$DEP_FILE"
+  rm -f "$DEP_FILE.raw"
+  if [ -s "$DEP_FILE" ]; then
+    EXTRA_ARGS=$(cut -f1 "$DEP_FILE" | paste -sd ':' -)
+  fi
+fi
+
 # 类清单
 CLASSES_FILE="$OUT/classes.txt"
 if [ "${INPUT##*.}" = "class" ]; then
@@ -181,6 +288,7 @@ fi
 
 # 字节码版本
 BYTECODE="未知"
+JAVA_RELEASE=17
 if [ "$CLASS_COUNT" -gt 0 ]; then
   FIRST_CLASS=""
   if [ "${INPUT##*.}" = "class" ]; then
@@ -217,6 +325,10 @@ if [ "$CLASS_COUNT" -gt 0 ]; then
       65) BYTECODE="21（major 65）" ;;
       *) BYTECODE="major $MAJOR" ;;
     esac
+    if [ "${MAJOR:-0}" -gt 0 ]; then
+      JAVA_RELEASE=$((MAJOR - 44))
+      [ "$JAVA_RELEASE" -ge 8 ] || JAVA_RELEASE=8
+    fi
   fi
 fi
 
@@ -248,18 +360,34 @@ if [ "$LIST_ONLY" -eq 0 ] && [ "$CLASS_COUNT" -gt 0 ]; then
   echo "正在反编译：$INPUT"
   mkdir -p "$SOURCES"
   set +e
-  "$JAVA_BIN" -jar "$CFR_JAR" "$CFR_INPUT" \
-    --outputdir "$SOURCES" \
-    --silent true \
-    --comments false \
-    --usenametable true \
-    --collectioniter true \
-    --stringbuilder true \
-    --tryresources true \
-    --decodestringswitch true \
-    --decodeenumswitch true \
-    --innerclasses true \
-    --renameillegalidents true > "$OUT/decompile.log" 2>&1
+  if [ -n "$EXTRA_ARGS" ]; then
+    "$JAVA_BIN" -jar "$CFR_JAR" "$CFR_INPUT" \
+      --outputdir "$SOURCES" \
+      --silent true \
+      --comments false \
+      --usenametable true \
+      --collectioniter true \
+      --stringbuilder true \
+      --tryresources true \
+      --decodestringswitch true \
+      --decodeenumswitch true \
+      --innerclasses true \
+      --renameillegalidents true \
+      --extraclasspath "$EXTRA_ARGS" > "$OUT/decompile.log" 2>&1
+  else
+    "$JAVA_BIN" -jar "$CFR_JAR" "$CFR_INPUT" \
+      --outputdir "$SOURCES" \
+      --silent true \
+      --comments false \
+      --usenametable true \
+      --collectioniter true \
+      --stringbuilder true \
+      --tryresources true \
+      --decodestringswitch true \
+      --decodeenumswitch true \
+      --innerclasses true \
+      --renameillegalidents true > "$OUT/decompile.log" 2>&1
+  fi
   CFR_EXIT=$?
   set -e
   JAVA_COUNT=$(find "$SOURCES" -name '*.java' 2>/dev/null | wc -l | tr -d ' ')
@@ -268,6 +396,102 @@ if [ "$LIST_ONLY" -eq 0 ] && [ "$CLASS_COUNT" -gt 0 ]; then
   elif [ "$CFR_EXIT" -ne 0 ]; then
     echo "警告：CFR 返回码 $CFR_EXIT，部分类可能还原失败，详见 $OUT/decompile.log" >&2
   fi
+fi
+
+POM_PATH=""
+DEP_COUNT=0
+LOMBOK_COUNT=0
+RESOURCE_COUNT=0
+if [ "$WITH_DEPS" -eq 1 ]; then
+  DEP_COUNT=$(wc -l < "$DEP_FILE" | tr -d ' ')
+  REPO="$OUT/local-repo"
+  mkdir -p "$REPO"
+  while IFS="$(printf '\t')" read -r jar group artifact version origin; do
+    target="$REPO/$(printf '%s' "$group" | tr '.' '/')/$artifact/$version"
+    mkdir -p "$target"
+    cp "$jar" "$target/$artifact-$version.jar"
+    {
+      echo '<?xml version="1.0" encoding="UTF-8"?>'
+      echo '<project xmlns="http://maven.apache.org/POM/4.0.0">'
+      echo '  <modelVersion>4.0.0</modelVersion>'
+      echo "  <groupId>$group</groupId>"
+      echo "  <artifactId>$artifact</artifactId>"
+      echo "  <version>$version</version>"
+      echo '  <packaging>jar</packaging>'
+      echo '</project>'
+    } > "$target/$artifact-$version.pom"
+  done < "$DEP_FILE"
+
+  ARTIFACT=$(sanitize_coord "$(basename "$INPUT")")
+  ARTIFACT=${ARTIFACT%.jar}
+  [ -n "$ARTIFACT" ] || ARTIFACT="app"
+  POM_PATH="$OUT/pom.xml"
+  {
+    echo '<?xml version="1.0" encoding="UTF-8"?>'
+    echo '<project xmlns="http://maven.apache.org/POM/4.0.0">'
+    echo '  <modelVersion>4.0.0</modelVersion>'
+    echo '  <groupId>decompiled</groupId>'
+    echo "  <artifactId>$ARTIFACT</artifactId>"
+    echo '  <version>1.0.0</version>'
+    echo '  <packaging>jar</packaging>'
+    echo '  <properties>'
+    echo "    <maven.compiler.release>${JAVA_RELEASE:-17}</maven.compiler.release>"
+    echo '    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>'
+    echo '  </properties>'
+    echo '  <repositories>'
+    echo '    <repository>'
+    echo '      <id>local-deps</id>'
+    echo '      <url>file://${project.basedir}/local-repo</url>'
+    echo '    </repository>'
+    echo '  </repositories>'
+    if [ "$DEP_COUNT" -gt 0 ]; then
+      echo '  <dependencies>'
+      while IFS="$(printf '\t')" read -r jar group artifact version origin; do
+        echo '    <dependency>'
+        echo "      <groupId>$group</groupId>"
+        echo "      <artifactId>$artifact</artifactId>"
+        echo "      <version>$version</version>"
+        echo '    </dependency>'
+      done < "$DEP_FILE"
+      echo '  </dependencies>'
+    fi
+    echo '  <build>'
+    echo '    <sourceDirectory>sources</sourceDirectory>'
+    echo '    <resources>'
+    echo '      <resource>'
+    echo '        <directory>resources</directory>'
+    echo '      </resource>'
+    echo '    </resources>'
+    echo '  </build>'
+    echo '</project>'
+  } > "$POM_PATH"
+
+  {
+    echo '#!/usr/bin/env bash'
+    echo '# 可选：把依赖安装到本机 ~/.m2，方便 IDE 直接识别'
+    echo 'set -eu'
+    echo ''
+    while IFS="$(printf '\t')" read -r jar group artifact version origin; do
+      echo "mvn install:install-file -Dfile=\"local-repo/$(printf '%s' "$group" | tr '.' '/')/$artifact/$version/$artifact-$version.jar\" -DgroupId=$group -DartifactId=$artifact -Dversion=$version -Dpackaging=jar -DgeneratePom=true"
+    done < "$DEP_FILE"
+    echo ''
+    echo 'echo "本地依赖安装完成"'
+  } > "$OUT/install-to-m2.sh"
+  chmod +x "$OUT/install-to-m2.sh"
+
+  if [ -d "$SRC" ] && [ "$FORM" != "aar" ] && [ "$FORM" != "单个 class" ]; then
+    mkdir -p "$OUT/resources"
+    if command -v rsync >/dev/null 2>&1; then
+      rsync -a \
+        --exclude '*.class' --exclude 'META-INF/MANIFEST.MF' \
+        --exclude '*.SF' --exclude '*.RSA' --exclude '*.DSA' \
+        "$SRC/" "$OUT/resources/"
+      RESOURCE_COUNT=$(find "$OUT/resources" -type f | wc -l | tr -d ' ')
+    else
+      echo "警告：没有 rsync，跳过资源复制" >&2
+    fi
+  fi
+  LOMBOK_COUNT=$(strip_lombok_tree "$SOURCES")
 fi
 
 # 生成索引
@@ -284,6 +508,9 @@ INDEX="$OUT/INDEX.md"
   echo "- Start-Class：${START_CLASS:-（未声明）}"
   echo "- 内嵌依赖 jar：$LIB_COUNT"
   echo "- 混淆提示：$OBFUSCATION"
+  if [ -n "$POM_PATH" ]; then
+    echo "- Maven 工程：pom.xml（$DEP_COUNT 个依赖，本地仓库 local-repo/，资源 $RESOURCE_COUNT 个）"
+  fi
   echo ""
   echo "## 入口候选"
   echo ""
@@ -304,9 +531,17 @@ INDEX="$OUT/INDEX.md"
   fi
 } > "$INDEX"
 
+if [ "$KEEP_UNPACKED" -eq 0 ]; then
+  rm -rf "$UNPACKED"
+  rm -f "$OUT/classes-bundle.jar"
+fi
+
 echo "完成"
 echo "索引：$INDEX"
 echo "类清单：$CLASSES_FILE"
 if [ "$LIST_ONLY" -eq 0 ] && [ "$JAVA_COUNT" -gt 0 ]; then
   echo "源码：$SOURCES"
+fi
+if [ -n "$POM_PATH" ]; then
+  echo "Maven 工程：${POM_PATH}（依赖 ${DEP_COUNT} 个，资源 ${RESOURCE_COUNT} 个，Lombok 清理 ${LOMBOK_COUNT} 个文件）"
 fi

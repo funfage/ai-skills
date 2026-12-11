@@ -1,5 +1,25 @@
 # hx-java-decompile 变更记录
 
+## 0.5.0 - 2026-12-11
+
+- 新增 `--fix-compile`：生成工程后执行编译，按白名单修复泛型擦除导致的类型错误；
+- 支持 `generic-object-to-t`、`object-cast-to-t`、`tomap-cast`、`widen-collection-args` 四类规则；
+- 修复后重新编译，错误数增加时自动全部回滚；
+- 每处改动写入 `compile-fixes.json`，标注 unchecked 风险，未修复项输出到 `unresolved`；
+- 新增 `--fix-dry-run`：只输出修复计划，不修改源码；
+- 实测 `java-exam.jar`：编译错误 9 处降到 2 处，只剩 `JudgeService` 的原始类型 lambda 推断问题需人工处理；
+- Shell 版不提供自动修复，避免无类型解析下的误改。
+
+## 0.4.1 - 2026-12-11
+
+- Maven 工程改为输出根目录：`pom.xml`、`local-repo/`、`resources/`，不再生成 `project/`；
+- `pom.xml` 的 `sourceDirectory` 自动指向 `sources/` 或 `sources-readable/`，避免复制第二份源码；
+- `--readable` 只保留 `sources-readable/`，完成后清理 `sources/`；
+- `unpacked/` 默认处理后清理，新增 `--keep-unpacked` 保留；
+- Shell 版新增 `--with-deps`：依赖解析、本地仓库、`pom.xml`、资源复制、Lombok 清理、`--extraclasspath`；
+- Shell 版新增 `--keep-unpacked`，默认与 Python 版一致清理解包目录；
+- `dependencies.tsv` 记录 Shell 版依赖坐标与来源。
+
 ## 0.4.0 - 2026-12-11
 
 - 新增 `--with-deps`：解析 `BOOT-INF/lib`、`WEB-INF/lib` 依赖，生成 `dependencies.json` 和可编译 Maven 工程；

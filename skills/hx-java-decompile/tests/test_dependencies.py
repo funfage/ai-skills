@@ -121,8 +121,8 @@ class ProjectTest(unittest.TestCase):
                 },
             )
             dependency = decompile.read_dependency_info(dependency_jar)
-            sources = root / "sources"
-            sources.mkdir()
+            sources = out / "sources"
+            sources.mkdir(parents=True)
             (sources / "Demo.java").write_text(
                 "import lombok.Generated;\n"
                 "public class Demo {\n"
@@ -133,32 +133,31 @@ class ProjectTest(unittest.TestCase):
             )
             result = decompile.generate_project(out, class_root, [dependency], sources, "app")
 
-            pom = (out / "project" / "pom.xml").read_text(encoding="utf-8")
+            pom = (out / "pom.xml").read_text(encoding="utf-8")
             self.assertIn("<artifactId>demo-lib</artifactId>", pom)
             self.assertIn("<groupId>com.demo</groupId>", pom)
             self.assertIn("<maven.compiler.release>17</maven.compiler.release>", pom)
-            self.assertIn("<sourceDirectory>src/main/java</sourceDirectory>", pom)
+            self.assertIn("<sourceDirectory>sources</sourceDirectory>", pom)
+            self.assertIn("<directory>resources</directory>", pom)
             self.assertIn("file://${project.basedir}/local-repo", pom)
 
-            build_source = (out / "project" / "src" / "main" / "java" / "Demo.java").read_text(encoding="utf-8")
+            build_source = (sources / "Demo.java").read_text(encoding="utf-8")
             self.assertNotIn("import lombok.Generated;", build_source)
             self.assertNotIn("@Generated", build_source)
             self.assertEqual(result["lombok_stripped"], 1)
-            self.assertEqual(result["source_count"], 1)
+            self.assertFalse((out / "project").exists())
 
-            repo_jar = out / "project" / "local-repo" / "com" / "demo" / "demo-lib" / "1.0" / "demo-lib-1.0.jar"
+            repo_jar = out / "local-repo" / "com" / "demo" / "demo-lib" / "1.0" / "demo-lib-1.0.jar"
             self.assertTrue(repo_jar.is_file())
             repo_pom = repo_jar.with_suffix(".pom")
             self.assertTrue(repo_pom.is_file())
             self.assertIn("<artifactId>demo-lib</artifactId>", repo_pom.read_text(encoding="utf-8"))
 
-            self.assertTrue((out / "project" / "src" / "main" / "resources" / "application.yml").is_file())
-            self.assertFalse(
-                (out / "project" / "src" / "main" / "resources" / "com" / "demo" / "App.class").exists()
-            )
+            self.assertTrue((out / "resources" / "application.yml").is_file())
+            self.assertFalse((out / "resources" / "com" / "demo" / "App.class").exists())
             self.assertEqual(result["dependency_count"], 1)
             self.assertEqual(result["resource_count"], 1)
-            script = (out / "project" / "install-to-m2.sh").read_text(encoding="utf-8")
+            script = (out / "install-to-m2.sh").read_text(encoding="utf-8")
             self.assertIn("mvn install:install-file", script)
 
     def test_duplicate_coordinates_are_merged(self) -> None:
