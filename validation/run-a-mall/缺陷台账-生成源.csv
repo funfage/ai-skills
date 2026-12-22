@@ -1,0 +1,294 @@
+﻿"缺陷编号","缺陷标题","风险等级","置信度","漏洞类型","CWE 编号","OWASP 分类","监管依据","涉及业务","是否涉及资金","所属模块","文件路径","行号","类 / 方法","代码片段","问题描述","攻击路径","影响分析","修复建议","修复代码","责任模块","责任人","整改状态","建议完成时间","复测结果"
+"SEC-MALL-001","后台 JWT 签名密钥硬编码在 application.yml 且生产 profile 未覆盖，可伪造任意管理员令牌","严重","确认","配置与密钥","CWE-798","A05:2021","不适用（非 HKMA 认可机构，仅验技术维度）","管理后台","是","mall-admin","mall-admin/src/main/resources/application.yml","21","JwtTokenUtil#getSigningKey / jwt.secret","jwt:
+  secret: mall-admin-secret","JWT 签名密钥以明文常量写在基础配置中（application.yml:21），application-prod.yml 未覆盖该键，故生产同样使用 mall-admin-secret。JwtTokenUtil 用该字符串的 UTF-8 字节做 HMAC 签名与验签（JwtTokenUtil.java:42-44、62），算法为默认 HS256，令牌只承载 sub/created/exp。任何读到仓库或制品的人都能离线签发合法令牌。","POST /admin/login 无需调用 → 本地用 HS256、密钥 mall-admin-secret 签 {sub:admin, exp:未来} → 携带 Authorization: Bearer <token> 请求 /admin/info 或 /order/list → JwtAuthenticationTokenFilter:43-51 验签通过并加载 admin 的权限 → 以超管身份调用 /order/**、/admin/update/{id}","完全绕过登录获得任意已存在账号的身份与全部资源权限，可改价、发货、退款审批、重置其他管理员口令；无需任何前置条件，也不需要知道原口令。令牌 7 天有效且服务端无吊销，泄露后难以止损。","密钥移出代码：由配置中心/环境变量注入，按环境独立生成且长度≥32 字节随机；纳入密钥管理系统并支持轮换；轮换后所有历史令牌立即失效（可加 kid）。","jwt:
+  secret: ${JWT_SECRET}   # 环境变量或配置中心注入，禁止提交到仓库","后台安全组","","待整改","2026-12-25",""
+"SEC-MALL-002","后台注册接口 /admin/register 免鉴权，任何人可创建启用状态的管理员账号","中危","确认","授权与越权","CWE-306","A01:2021","不适用（非 HKMA 认可机构，仅验技术维度）","管理后台","否","mall-admin","mall-admin/src/main/resources/application.yml","46","UmsAdminController#register","secure:
+  ignored:
+    urls:
+      - /admin/register","白名单把 /admin/register 设为 permitAll（application.yml:46，SecurityConfig.java:43-45 逐条放行）。register 直接把 DTO 属性拷贝进实体、setStatus(1) 后 insert（UmsAdminServiceImpl.java:79-96），不校验邀请码、不限制来源，注册结果即可用于登录（登录只校验 enabled）。新账号无角色，动态鉴权会拒绝其访问非白名单接口，但后台账号的唯一可控性已被打破，且同名校验可用于账号探测。【A-1 回归修订 2026-12-22】按 severity-and-mall-calibration_安全检测报告_20261222.md 1.2 要素 B「身份/账号体系管控失守」=2 重算（A=4 / B=2）→ 中危；原定高危系旧矩阵缺该档位、借用 B=3 所致。可利用性（A=4，零前置）与复现方式不变，修复仍应随白名单收紧一并处理。","POST /admin/register {username:x,password:y}（不带 Authorization）→ UmsAdminController#register → UmsAdminServiceImpl#register（insert，status=1）→ POST /admin/login 取得 token","攻击者可批量注册启用状态的后台账号并合法登录，污染登录日志与审计追溯；账号体系失去唯一管控，若后续运维误配角色或存在通配资源（如 /*/**）即可直接提权；也为社工与内部人员留后门。","从白名单移除 /admin/register；注册改为超管专属接口并校验一次性邀请码；新建账号默认 status=0 走审批，禁止自助启用。","删除 application.yml:46 的 - /admin/register
+umsAdmin.setStatus(0);   // 待审批，不再默认启用","后台账号组","","待整改","2027-01-22",""
+"SEC-MALL-003","/minio/upload 免鉴权上传，且桶不存在时自动建桶并设置公开只读策略","高危","确认","文件操作","CWE-434","A04:2021","不适用（非 HKMA 认可机构，仅验技术维度）","商品/上传","否","mall-admin","mall-admin/src/main/java/com/macro/mall/controller/MinioController.java","42","MinioController#upload","@PostMapping(value = ""/upload"", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+public CommonResult upload(@RequestPart(""file"") MultipartFile file)","白名单放行 /minio/upload（application.yml:49），upload 未校验调用方身份，也未限制扩展名/MIME：对象名直接取 file.getOriginalFilename()、Content-Type 直接取 file.getContentType()（MinioController.java:64-73）。桶不存在时还会创建桶并写入 Principal:* 的 s3:GetObject 策略（line 90-100），使上传对象可被匿名读取。","POST /minio/upload（无 Authorization，multipart 携带文件）→ MinioController#upload → putObject(objectName=yyyyMMdd/原始文件名, contentType=客户端可控) → 返回 {endpoint}/mall/{objectName} 公开可访问 URL","可向银行对象存储写入任意内容：钓鱼 HTML/JS（借对象存储域名获得可信外观）、超大文件耗尽存储与带宽、恶意样本托管；公开只读策略让内容可被外部直接访问并转发。若前端对该 URL 有回显，还会形成存储型 XSS。","移出白名单并要求登录+资源权限；服务端做扩展名白名单与真实 MIME 探测，文件名改用 UUID；桶策略不设 Principal:*；上传目录与业务单据绑定并做配额。","删除 application.yml:49；
+String ext = FilenameUtils.getExtension(name).toLowerCase();
+if (!Set.of(""jpg"",""png"",""webp"").contains(ext)) return CommonResult.failed(""类型不允许"");
+String objectName = sdf.format(new Date()) + ""/"" + UUID.randomUUID() + ""."" + ext;","商品/运维组","","待整改","2026-12-30",""
+"SEC-MALL-004","/aliyun/oss/policy 免鉴权返回 OSS 上传签名（含 accessKeyId）","中危","确认","授权与越权","CWE-306","A01:2021","不适用（非 HKMA 认可机构，仅验技术维度）","商品/上传","否","mall-admin","mall-admin/src/main/java/com/macro/mall/controller/OssController.java","30","OssController#policy","@RequestMapping(value = ""/policy"", method = RequestMethod.GET)
+public CommonResult<OssPolicyResult> policy() { return CommonResult.success(ossService.policy()); }","白名单放行 /aliyun/oss/policy（application.yml:50），policy 返回 accessKeyId、base64 policy、signature、host 与固定目录前缀（OssServiceImpl.java:77-82）。任何未认证请求都能在 300 秒有效期内向 mall/images/yyyyMMdd 上传文件；策略只约束大小（10MB）与前缀，不限类型、不限次数。","GET /aliyun/oss/policy（无 Authorization）→ OssController#policy → OssServiceImpl#policy（generatePostPolicy + calculatePostSignature）→ 用返回的 policy/signature 直传 OSS","未授权向银行 OSS 桶写入内容（存储与流量成本、投放违规或钓鱼素材）；泄露 accessKeyId 便于攻击者探测该账号的其它权限。因仅能写固定前缀、无读取与删除能力，影响面小于 MinIO 上传。","移出白名单，仅登录后台用户可取签名；把 dir 前缀与业务单据绑定；对 MIME 与单用户配额做限制；accessKeyId 使用仅具备 PutObject 的最小权限子账号。","删除 application.yml:50；policy() 增加资源权限校验（加入 ums_resource 并走动态鉴权），并按当前登录用户生成独立 dir","商品/运维组","","待整改","2027-01-22",""
+"SEC-MALL-005","/druid/** 免 Spring Security 鉴权，监控台仅靠默认口令 druid/druid 保护","中危","确认","配置与密钥","CWE-1392","A05:2021","不适用（非 HKMA 认可机构，仅验技术维度）","管理后台/监控","否","mall-admin","mall-admin/src/main/resources/application-prod.yml","13","Druid StatViewServlet","stat-view-servlet:
+  login-username: druid
+  login-password: druid","生产 profile 为 Druid StatViewServlet 配置了用户名与口令均为 druid 的默认凭证（application-prod.yml:12-14），同时应用把 /druid/** 整体加入安全白名单（application.yml:44），Spring Security 不再介入，只剩这层默认口令。","GET /druid/index.html（无 Authorization）→ 表单登录 druid/druid → /druid/sql.html、/druid/weburi.html 暴露 SQL 语句、表名、内部 URI 与调用统计","泄露库表结构、SQL 原文、内部接口与访问量，为注入与越权提供精准靶点；监控数据可被重置，影响运维观测与事后取证。","生产关闭 stat-view-servlet 并从白名单移除 /druid/**；确需保留时改强口令、限定内网来源与 IP 白名单，且不复用默认用户名。","stat-view-servlet:
+  enabled: false
+# 同时删除 application.yml:44 的 - /druid/**","运维/安全组","","待整改","2027-01-22",""
+"SEC-MALL-006","生产配置明文弱口令：数据库 reader/123456、Redis 无口令、MinIO minioadmin","中危","确认","配置与密钥","CWE-798","A05:2021","不适用（非 HKMA 认可机构，仅验技术维度）","通用","否","mall-admin","mall-admin/src/main/resources/application-prod.yml","5","spring.datasource / redis / minio","username: reader
+password: 123456
+...
+password:            # redis 口令留空
+...
+accessKey: minioadmin
+secretKey: minioadmin","application-prod.yml 中数据库账号口令（L4-5）、Druid 口令（L13-14）、MinIO AK/SK（L26-27）均为明文弱值，Redis 显式留空口令（L20）。这些值随代码库与镜像分发，任何接触仓库、制品或日志的人都能直连中间件；口令无法在不改代码的情况下轮换。","获取仓库/镜像 → 读取 application-prod.yml → jdbc:mysql://db:3306/mall（reader/123456）直读全库；redis:6379 无口令可读写缓存键 ums:admin；minio（minioadmin）可读写全部对象","数据层直接暴露，可读取全量订单与后台账号哈希；Redis 若网络可达，可篡改 ums:admin 登录缓存（UmsAdminServiceImpl.java:63-64 先读缓存）从而伪造后台身份；对象存储可被任意读写。","全部改为环境变量/配置中心注入并纳入密钥管理；Redis 设强口令且只允许应用网段访问；MinIO 改用最小权限账号；建立密钥轮换流程，历史口令立即失效。","password: ${DB_PASSWORD}
+password: ${REDIS_PASSWORD}
+accessKey: ${MINIO_AK}
+secretKey: ${MINIO_SK}","运维/安全组","","待整改","2027-01-22",""
+"SEC-MALL-007","后台用户查询接口直接回传 BCrypt 密码哈希","中危","确认","敏感数据与加密","CWE-200","A01:2021","不适用（非 HKMA 认可机构，仅验技术维度）","管理后台","否","mall-admin","mall-admin/src/main/java/com/macro/mall/controller/UmsAdminController.java","121","UmsAdminController#list / #getItem","List<UmsAdmin> adminList = adminService.list(keyword, pageSize, pageNum);
+return CommonResult.success(CommonPage.restPage(adminList));","UmsAdmin 实体含 password 字段且无 @JsonIgnore（mall-mbg/src/main/java/com/macro/mall/model/UmsAdmin.java:12），list（L116-123）与 getItem（L126-131）直接把实体放进响应体，序列化时一并输出 BCrypt 哈希。任何具备该资源的后台账号（含低权限运营）都能批量导出全量管理员哈希。","GET /admin/list?keyword=&pageNum=1（携带任意后台 token）→ UmsAdminController#list → UmsAdminServiceImpl#list → selectByExample → 响应 JSON 含 password 字段","全量后台口令哈希外泄，可离线爆破弱口令后接管后台；哈希本身属个人敏感信息，构成数据泄露事件并影响合规举证。","响应改用不含 password 的 VO；或在实体 password 字段加 @JsonIgnore；导出类接口再叠加脱敏与审计。","@JsonIgnore
+private String password;
+// 或 return CommonResult.success(CommonPage.restPage(adminList.stream().map(UmsAdminVo::of).toList()));","后台账号组","","待整改","2027-01-22",""
+"SEC-MALL-008","登录失败提示不一致，可枚举有效后台用户名","中危","确认","认证与会话","CWE-204","A07:2021","不适用（非 HKMA 认可机构，仅验技术维度）","管理后台","否","mall-admin","mall-admin/src/main/java/com/macro/mall/service/impl/UmsAdminServiceImpl.java","104","UmsAdminServiceImpl#login","if(!passwordEncoder.matches(password,userDetails.getPassword())){
+    Asserts.fail(""密码不正确"");
+}","用户不存在时 loadUserByUsername 抛 UsernameNotFoundException（属 AuthenticationException，被 L115 的 catch 吞掉，login 返回 null，控制器回“用户名或密码错误”）。用户存在但口令错时 Asserts.fail 抛 ApiException，不被该 catch 捕获，经 GlobalExceptionHandler.java:22-29 原样回显“密码不正确”。两条路径的响应可区分。","POST /admin/login {username:admin, password:x} → 响应 msg=密码不正确（账号存在）；{username:nosuch, password:x} → 响应 msg=用户名或密码错误（账号不存在）","可快速确认 admin 等有效账号，把爆破从“用户名+口令”两维降为一维；结合无频控（SEC-MALL-010）可定向撞库，并泄露内部账号命名规则。","两条失败路径返回同一文案与同一业务码，统一在 catch 中处理，不区分“用户不存在/口令错误”。","try { ... } catch (Exception e) {
+    LOGGER.warn(""登录失败, username:{}"", username);
+    return null;
+}
+// 删除 Asserts.fail(""密码不正确"") 分支，控制器统一回“用户名或密码错误”","后台账号组","","待整改","2027-01-22",""
+"SEC-MALL-009","后台改用户接口可在不知道原口令的情况下重置他人密码","中危","确认","授权与越权","CWE-620","A01:2021","不适用（非 HKMA 认可机构，仅验技术维度）","管理后台","否","mall-admin","mall-admin/src/main/java/com/macro/mall/controller/UmsAdminController.java","136","UmsAdminController#update","public CommonResult update(@PathVariable Long id, @RequestBody UmsAdmin admin) {
+    int count = adminService.update(id, admin);","update 把请求体整体绑定为 UmsAdmin 后交 UmsAdminServiceImpl.update（L171-188）：body 中的 password 与原哈希不同即 passwordEncoder.encode 后落库，全程不校验旧口令，也不校验操作者与被改账号的层级关系。具备“用户管理”资源的任意后台账号可把超级管理员口令改成自己已知的值，属后台内部纵向提权。","POST /admin/update/{超管id} {""password"":""NewPass1""}（携带低权限后台 token，具备该资源）→ UmsAdminController#update → UmsAdminServiceImpl#update（encode + updateByPrimaryKeySelective）→ POST /admin/login 用新口令以超管身份登录","低权限运营账号可接管超管，进而操作退款、改价、导出订单；审计日志表现为“超管改密”，真实操作者被掩盖，事后追责困难。","敏感字段用白名单 DTO 接收（仅 nickName/icon/email/note），禁止整体实体绑定；重置口令拆为独立接口并要求专门资源与二次认证；关键操作写审计日志。","public CommonResult update(@PathVariable Long id, @Validated @RequestBody UmsAdminUpdateParam param) {
+    // DTO 不含 password/status，仅允许改昵称、头像、邮箱、备注
+}","后台账号组","","待整改","2027-01-22",""
+"SEC-MALL-010","后台登录无频控与锁定，可在线爆破","中危","确认","接口协议安全","CWE-307","A04:2021","不适用（非 HKMA 认可机构，仅验技术维度）","管理后台","否","mall-admin","mall-admin/src/main/resources/application.yml","45","UmsAdminServiceImpl#login","- /admin/login","/admin/login 处于免鉴权白名单（application.yml:45），登录实现（UmsAdminServiceImpl.java:99-119）无失败计数、无账号锁定、无验证码、无限流，仅依赖 BCrypt 的计算开销；全仓检索 RateLimiter/Captcha/锁定相关实现均无命中，网关侧规则未提供。","对 /admin/login 高频提交常见口令字典 → 无 429、无锁定 → 命中弱口令后取得 token → 以该账号权限调用后台接口","结合 SEC-MALL-008 的账号枚举，可对已知账号做低成本爆破；后台账号沦陷后可直接操作订单、退款与商品价格。","按账号+IP 双维度做失败计数，5 次失败锁定 15 分钟；登录接口接入验证码；网关层对登录类接口限流并告警。","String key = ""login:fail:"" + username;
+long fails = redisTemplate.opsForValue().increment(key);
+if (fails == 1) redisTemplate.expire(key, Duration.ofMinutes(15));
+if (fails > 5) Asserts.fail(""尝试过于频繁，请稍后再试"");","后台账号组","","待整改","2027-01-22",""
+"SEC-MALL-011","JWT 校验失败时把完整 token 写入 info 日志","低危","确认","异常与日志","CWE-532","A09:2021","不适用（非 HKMA 认可机构，仅验技术维度）","管理后台","否","mall-security","mall-security/src/main/java/com/macro/mall/security/util/JwtTokenUtil.java","63","JwtTokenUtil#getPayloadFromToken","if (!JWTUtil.verify(token, getSigningKey())) {
+    LOGGER.info(""JWT签名验证失败:{}"", token);
+    return null;
+}","签名校验失败（L63）与解析异常（L69）都把 token 原文写入 info 日志。被记录的多为非法令牌，但过期或被中间层改写的真实令牌同样会落盘；日志经 logstash 外送（application-prod.yml:36-37），可被运维与日志平台读取。","任意带 Authorization 的请求 → JwtAuthenticationTokenFilter:43 → getUserNameFromToken → getPayloadFromToken 校验失败 → 日志落盘并被采集","日志平台、运维与外包人员可读到 token 原文；令牌 7 天有效且服务端无吊销机制，一旦泄露即长期可用。","日志只记录不可逆摘要（哈希前 8 位）或长度，不记录原文。","LOGGER.info(""JWT签名验证失败, tokenHash:{}"", DigestUtil.md5Hex(token).substring(0, 8));","安全组件组","","待整改","2027-03-22",""
+"SEC-MALL-012","生产环境 Swagger/API 文档与 Actuator 处于免鉴权白名单","低危","确认","配置与密钥","CWE-200","A05:2021","不适用（非 HKMA 认可机构，仅验技术维度）","管理后台","否","mall-admin","mall-admin/src/main/resources/application.yml","36","SpringDocConfig / management","- /swagger-ui/
+- /v3/api-docs/*
+- /actuator/**","springdoc 在基础配置中开启（application.yml:52-64），生产 profile 未覆盖，且 /swagger-ui/、/v3/api-docs/*、/actuator/** 均在免鉴权白名单（L36-37、43）。当前未配置 management.endpoints.web.exposure，Actuator 默认只暴露 health/info，但白名单已为后续放开 env/heapdump 预留了无鉴权通道。","GET /v3/api-docs/default → 返回后台 160 个接口的路径、参数与模型定义；若后续放开 exposure，GET /actuator/env 可读环境变量","为越权与注入提供精确靶点（接口清单、参数名、枚举值），显著降低攻击者成本；本身不直接造成数据泄露。","生产关闭 springdoc 并从白名单移除相关路径；Actuator 仅保留 health，且限制来源网段。","springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health","运维/安全组","","待整改","2027-03-22",""
+"SEC-MALL-013","全局 CORS 允许任意源且允许携带凭证","低危","确认","接口协议安全","CWE-942","A05:2021","不适用（非 HKMA 认可机构，仅验技术维度）","管理后台","否","mall-admin","mall-admin/src/main/java/com/macro/mall/config/GlobalCorsConfig.java","23","GlobalCorsConfig#corsFilter","config.addAllowedOriginPattern(""*"");
+config.setAllowCredentials(true);
+config.addAllowedHeader(""*"");
+config.addAllowedMethod(""*"");","CorsFilter 对 /** 反射任意 Origin 并允许凭证与全部头/方法。当前后台用 Header 携带 JWT、无 Cookie 会话，浏览器不会自动附带凭据，故实际危害有限；但配置使“任意站点可读取带凭证响应”，一旦引入 Cookie 会话或前端把 token 迁到 Cookie 即升级为严重。","恶意站点 fetch('https://admin-host/admin/list', {credentials:'include'}) → 响应头 Access-Control-Allow-Origin 反射来源 + Allow-Credentials: true","当前属纵深防御缺失；叠加 Cookie 会话后可跨站读取后台数据，叠加 SEC-MALL-001 伪造令牌则直接接管后台。","改为固定域名白名单（addAllowedOrigin），生产禁止通配；非必要不开启 allowCredentials。","config.addAllowedOrigin(""https://admin.example.com"");
+config.setAllowCredentials(true);","后台安全组","","待整改","2027-03-22",""
+"SEC-MALL-014","全局异常处理把数据库异常原文回显给调用方","低危","确认","异常与日志","CWE-209","A09:2021","不适用（非 HKMA 认可机构，仅验技术维度）","通用","否","mall-common","mall-common/src/main/java/com/macro/mall/common/exception/GlobalExceptionHandler.java","66","GlobalExceptionHandler#handleSQLSyntaxErrorException","String message = e.getMessage();
+if (StrUtil.isNotEmpty(message) && message.contains(""denied"")) { message = ""演示环境暂无修改权限...""; }
+return CommonResult.failed(message);","SQLSyntaxErrorException 的 message 原样返回客户端，包含表名、字段名、SQL 片段与驱动版本；只有消息里含 denied 时才替换为提示文案，其余全部透传。其余未捕获的 RuntimeException 走 Spring 默认错误响应，也可能带异常摘要。","构造类型不匹配或非法字段的参数触发 SQL 异常 → 响应体返回数据库原始错误文本","泄露库表结构与 ORM 映射关系，为注入与越权提供信息支撑；不直接造成数据泄露。","对外统一返回通用错误码与固定文案，详细信息连同 traceId 只写服务端日志。","LOGGER.error(""SQL 执行异常, traceId={}"", traceId, e);
+return CommonResult.failed(""系统繁忙，请稍后重试"");","公共组件组","","待整改","2027-03-22",""
+"SEC-MALL-015","验证码接口把验证码回显在响应体且改密接口免鉴权，可接管任意会员账号","严重","确认","认证与会话","CWE-640","A07:2021","不适用（非 HKMA 认可机构，仅验技术维度）","会员登录/改密","是","mall-portal","mall-portal/src/main/java/com/macro/mall/portal/service/impl/UmsMemberServiceImpl.java","110","UmsMemberServiceImpl#generateAuthCode / #verifyAuthCode / #updatePassword","memberCacheService.setAuthCode(telephone,sb.toString());
+return sb.toString();","generateAuthCode 生成 6 位数字验证码后除写入 Redis 外还直接作为响应体返回（UmsMemberServiceImpl.java:117-118 → UmsMemberController.java:77-79），短信通道未接入（注释即写明""真实环境应接入短信服务""）。verifyAuthCode（L189-195）只比对不删除，90 秒有效期内可无限重放。updatePassword（L122-137）仅凭 手机号 + 该验证码 即改写口令，既不要求登录态也不校验原口令。整条链路都位于 /sso/** 免鉴权白名单内（application.yml:33）。","GET /sso/getAuthCode?telephone=138****0000（无 Authorization）→ 响应体 data 即验证码 → POST /sso/updatePassword?telephone=138****0000&password=NewPass1&authCode=<上一步>（无 Authorization）→ POST /sso/login 用新口令取得该会员令牌","任意会员账号可在 3 个未认证请求内被他人接管：可查看其订单与收货地址、动用其积分与优惠券、以其身份发起退货与下单，且受害者原口令被静默替换。验证码不失效还可被批量复用（先取码、再逐个手机号改密）。","验证码只经短信通道下发，响应体不回传；校验通过后立即删除 Redis key 保证一次性；改密要求登录态 + 原口令或独立强因子；同一手机号与同一 IP 增加频控与错误计数。","// Controller：不再回传验证码
+return CommonResult.success(null, ""验证码已发送"");
+// Service：一次性校验
+String real = memberCacheService.getAuthCode(telephone);
+memberCacheService.delAuthCode(telephone);
+return StrUtil.isNotEmpty(real) && real.equals(authCode);","会员账号组","","待整改","2026-12-25",""
+"SEC-MALL-016","订单支付成功由客户端接口直接置位，无支付凭证、金额与归属校验","严重","确认","交易与业务逻辑","CWE-602","A04:2021","不适用（非 HKMA 认可机构，仅验技术维度）","订单支付","是","mall-portal","mall-portal/src/main/java/com/macro/mall/portal/controller/OmsPortalOrderController.java","51","OmsPortalOrderController#paySuccess → OmsPortalOrderServiceImpl#paySuccess","public CommonResult paySuccess(@RequestParam Long orderId,@RequestParam Integer payType) {
+    Integer count = portalOrderService.paySuccess(orderId,payType);","该接口标注为""用户支付成功的回调""，实现却只接受客户端传入的 orderId 与 payType，直接把订单置为 status=1、写 paymentTime，并扣减真实库存、释放锁定库存（OmsPortalOrderServiceImpl.java:253-265）。全程不校验任何支付渠道凭证与交易号，不核对金额，也不校验订单归属与当前状态。portal 未启用资源级授权（无 DynamicSecurityService Bean，SecurityConfig.java:51-53 只校验已登录），任一会员令牌即可调用。","登录任一会员 → POST /order/paySuccess?orderId=<自己刚创建的未支付订单>&payType=1 → paySuccess 置 status=1 → portalOrderDao.updateSkuStock 扣真实库存 → 订单进入待发货，商品随后发货","无需真实付款即可把订单变为已支付，直接造成商品与资金损失；orderId 可填他人订单，把他人订单标记为已支付并扣减库存，payType 由客户端指定还能伪造支付渠道，破坏对账与审计。","删除该接口，支付状态只允许由可信渠道结果驱动（支付宝 notify 验签 + app_id/金额一致性校验，或服务端主动 query 后核对 out_trade_no 与 total_amount）；前端只需轮询只读的支付状态接口。","@GetMapping(""/payStatus/{orderSn}"")
+public CommonResult<Integer> payStatus(@PathVariable String orderSn) {
+    OmsOrder o = portalOrderService.getOrderByOrderSn(orderSn);
+    return CommonResult.success(o == null ? 1 : o.getStatus());
+}","订单/支付组","","待整改","2026-12-25",""
+"SEC-MALL-017","支付宝查询接口用请求参数落库、用查询结果判据，未校验 outTradeNo 一致性，可用小额交易核销任意订单","严重","确认","交易与业务逻辑","CWE-345","A04:2021","不适用（非 HKMA 认可机构，仅验技术维度）","订单支付","是","mall-portal","mall-portal/src/main/java/com/macro/mall/portal/service/impl/AlipayServiceImpl.java","129","AlipayServiceImpl#query","if(""TRADE_SUCCESS"".equals(response.getTradeStatus())){
+    portalOrderService.paySuccessByOrderSn(outTradeNo,1);
+}","query 的判据来自 AlipayTradeQueryResponse（按调用方传入的 tradeNo 查询），落库却使用调用方传入的 outTradeNo，二者未做任何一致性校验（L129-133）：response.getOutTradeNo() 与 response.getTotalAmount() 都未被使用。同时 /alipay/** 在免鉴权白名单内（application.yml:37），接口可被未认证请求直接调用，也没有订单归属校验。","攻击者下一笔 0.01 元订单并真实支付 → 从支付跳转/账单取得该笔 tradeNo → GET /alipay/query?outTradeNo=<目标大额订单号>&tradeNo=<0.01 元那笔>（无 Authorization）→ 支付宝返回 TRADE_SUCCESS → 代码用大额订单号落库 → 大额订单被置为已支付、库存被扣减","用小额真实交易核销任意大额订单，直接资金损失；也可核销他人订单造成账实不符。因接口免鉴权，攻击者只需一个支付宝账号，无需登录商城。","以 response.getOutTradeNo() 为准做等值校验，并校验 response.getTotalAmount() 与订单 pay_amount 一致；/alipay/** 中的 query 移出白名单并要求登录 + 订单归属校验；paySuccessByOrderSn 内部再做状态与幂等判断。","if (response != null && response.isSuccess()
+        && ""TRADE_SUCCESS"".equals(response.getTradeStatus())
+        && StrUtil.equals(response.getOutTradeNo(), outTradeNo)) {
+    OmsOrder order = portalOrderService.getOrderByOrderSn(outTradeNo);
+    if (order != null && new BigDecimal(response.getTotalAmount()).compareTo(order.getPayAmount()) == 0) {
+        portalOrderService.paySuccessByOrderSn(outTradeNo, 1);
+    }
+}","订单/支付组","","待整改","2026-12-25",""
+"SEC-MALL-018","会员端 JWT 签名密钥硬编码在 application.yml 且生产 profile 未覆盖，可伪造任意会员令牌","严重","确认","配置与密钥","CWE-798","A05:2021","不适用（非 HKMA 认可机构，仅验技术维度）","会员认证/通用","是","mall-portal","mall-portal/src/main/resources/application.yml","17","jwt.secret / JwtTokenUtil#getSigningKey","jwt:
+  secret: mall-portal-secret","会员端 JWT 签名密钥以明文常量写在基础配置（application.yml:17），application-prod.yml 全文无 jwt 段、未做覆盖，生产同样使用 mall-portal-secret。JwtTokenUtil 用该字符串的字节做 HMAC（默认 HS256）签名与验签，令牌只承载 sub/created/exp，无 kid、无吊销列表。任何读到仓库或制品的人都能离线签发任意会员令牌。","本地用 HS256、密钥 mall-portal-secret 签 {sub:任意会员用户名, exp:未来} → 携带 Authorization: Bearer <token> 调用 /order/list、/order/detail、/order/paySuccess、/member/address/list → JwtAuthenticationTokenFilter.java:43-51 验签通过并按用户名加载会员 → 以该会员身份完成全部操作","完全绕过登录接管任意会员：读取其订单与收货地址、动用积分与优惠券、以其身份下单与申请退货；令牌 7 天有效且服务端不可吊销。与 SEC-MALL-001（后台侧同问题）叠加后，前后台可被同一手法同时伪造。","密钥移出代码，由配置中心/环境变量按环境独立注入且长度≥32 字节随机；纳入密钥管理系统并支持轮换；轮换时引入 kid 使历史令牌立即失效。","jwt:
+  secret: ${JWT_SECRET}   # 环境变量或配置中心注入，禁止提交到仓库","会员账号组","","待整改","2026-12-25",""
+"SEC-MALL-019","下单主流程跨六类写操作但无事务，异常即产生半成品订单与账实不符","高危","确认","事务与数据一致性","CWE-460","A04:2021","不适用（非 HKMA 认可机构，仅验技术维度）","下单","是","mall-portal","mall-portal/src/main/java/com/macro/mall/portal/service/impl/OmsPortalOrderServiceImpl.java","224","OmsPortalOrderServiceImpl#generateOrder","lockStock(cartPromotionItemList);
+...
+orderMapper.insert(order);
+orderItemDao.insertList(orderItemList);
+updateCouponStatus(...);
+memberService.updateIntegration(...);
+deleteCartItemList(...);
+sendDelayMessageCancelOrder(order.getId());","generateOrder（L94-250）在一个方法内完成库存锁定（L165）、订单主表插入（L224）、订单明细插入（L229）、优惠券状态更新（L232）、积分扣减（L240）、购物车删除（L243）与 MQ 投递（L245），但类与方法上均无 @Transactional（全类 0 处），七步各自独立提交。任一环节异常都留下不一致状态；paySuccess（L253-265）与 cancelOrder（L297-325）同样多表写无事务。","构造使 orderItemDao.insertList 失败的请求（如 productName 超长触发字段截断）→ 订单主表与库存锁已提交、明细与购物车处理中断 → 订单长期停留 status=0 且无明细 → 超时关单时 releaseSkuStockLock 因无明细无法释放，库存被永久占用","库存、订单、优惠券、积分四套账各自为政，需人工对账修复；恶意用户可反复制造半成品订单占用库存形成拒绝服务；MQ 投递失败还会让订单永不被超时关闭。","下单主流程加 @Transactional(rollbackFor = Exception.class)，只包住本地库写操作；MQ 投递移到事务提交后（afterCommit）或改本地消息表；积分扣减改为带余额条件的原子 UPDATE。","@Transactional(rollbackFor = Exception.class)
+public Map<String, Object> generateOrder(OrderParam orderParam) { ... }
+// MQ 改为提交后投递
+TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+    @Override public void afterCommit() { sendDelayMessageCancelOrder(orderId); }
+});","订单/支付组","","待整改","2026-12-30",""
+"SEC-MALL-020","使用积分的订单 use_integration 未落库，取消与超时关单永不返还积分","高危","确认","交易与业务逻辑","CWE-684","A04:2021","不适用（非 HKMA 认可机构，仅验技术维度）","下单/积分","是","mall-portal","mall-portal/src/main/java/com/macro/mall/portal/service/impl/OmsPortalOrderServiceImpl.java","236","OmsPortalOrderServiceImpl#generateOrder / #cancelOrder / #cancelTimeOutOrder","orderMapper.insert(order);   // L224
+...
+if (orderParam.getUseIntegration() != null) {
+    order.setUseIntegration(orderParam.getUseIntegration());   // L236：insert 之后才设置
+    memberService.updateIntegration(currentMember.getId(), currentMember.getIntegration() - orderParam.getUseIntegration());
+}","积分使用字段 use_integration 只在 orderMapper.insert(order)（L224）之后才赋值（L236），因此该列从未写入数据库；随后仍照常从会员账户扣减积分（L240）。而两条返还路径都以 `cancelOrder.getUseIntegration()` / `timeOutOrder.getUseIntegration()` 判断（L288-291、L320-323），从库里读到的恒为 null，返还分支永不执行。此外 L183 把 integration 设为使用积分、L212 又被赠送积分覆盖，字段语义已混乱。","会员用 1000 积分下单 → order 表 use_integration 写入 NULL 而账户积分已 -1000 → 订单超时（延迟消息或 POST /order/cancelTimeOutOrder）→ cancelOrder 取到 null → 跳过返还 → 积分永久消失","每一笔使用积分后被取消/超时的订单都永久吞掉客户积分（资产损失）；订单表无任何使用记录，客诉与对账无据可查，且缺陷可稳定复现、覆盖全部积分订单。","insert 之前设置 useIntegration（与 integrationAmount 一起），保证落库；返还路径改为按 order.use_integration 判断并做带条件的原子加回；积分扣减改为 `where id=? and integration>=?`。","order.setUseIntegration(orderParam.getUseIntegration() == null ? 0 : orderParam.getUseIntegration());
+order.setIntegration(calcGifIntegration(orderItemList));
+orderMapper.insert(order);   // 先落库，再扣减账户积分","订单/支付组","","待整改","2026-12-30",""
+"SEC-MALL-021","订单详情接口缺归属校验，任一会员可遍历读取他人订单与收货信息","中危","确认","授权与越权","CWE-639","A01:2021","不适用（非 HKMA 认可机构，仅验技术维度）","订单查询","否","mall-portal","mall-portal/src/main/java/com/macro/mall/portal/service/impl/OmsPortalOrderServiceImpl.java","396","OmsPortalOrderServiceImpl#detail","public OmsOrderDetail detail(Long orderId) {
+    OmsOrder omsOrder = orderMapper.selectByPrimaryKey(orderId);
+    ...
+    return orderDetail;","detail 直接按主键查订单并返回明细，未比对当前登录会员；同类的 confirmReceiveOrder（L340-342）与 deleteOrder（L411-413）都做了 memberId 校验，说明作者知道该约束却在此处遗漏。portal 不做资源级授权，任一会员令牌即可遍历 orderId。返回体包含 receiverName、receiverPhone、receiverDetailAddress 与全部商品与金额。","登录任一会员 → GET /order/detail/1、/order/detail/2 … 递增 → 返回他人订单详情与收货人姓名、电话、详细地址、消费金额","可批量导出全站客户的收货信息与消费记录，属个人信息泄露；同时暴露他人购买行为，可被用于精准诈骗与社工。","查询前置归属校验（或把 memberId 加入查询条件），越权时返回 403 并记审计日志；非必要场景同时脱敏收货人手机号与详细地址。","OmsOrder omsOrder = orderMapper.selectByPrimaryKey(orderId);
+if (omsOrder == null || !memberService.getCurrentMember().getId().equals(omsOrder.getMemberId())) {
+    Asserts.fail(""不能查看他人订单！"");
+}","订单/支付组","","待整改","2027-01-22",""
+"SEC-MALL-022","取消订单接口缺归属校验，可关闭他人未支付订单","中危","确认","授权与越权","CWE-639","A01:2021","不适用（非 HKMA 认可机构，仅验技术维度）","订单取消","是","mall-portal","mall-portal/src/main/java/com/macro/mall/portal/service/impl/OmsPortalOrderServiceImpl.java","300","OmsPortalOrderServiceImpl#cancelOrder（经 /order/cancelUserOrder 与 /order/cancelOrder 暴露）","example.createCriteria().andIdEqualTo(orderId).andStatusEqualTo(0).andDeleteStatusEqualTo(0);
+List<OmsOrder> cancelOrderList = orderMapper.selectByExample(example);","cancelOrder 只按 id + status=0 定位订单，不校验 memberId；它被 `POST /order/cancelUserOrder`（Controller:96）与 MQ 消费端（CancelOrderReceiver:23）直接调用，且 `POST /order/cancelOrder`（Controller:68）能对任意 orderId 投递延迟消息，最终仍进入同一路径。任一会员令牌即可关闭他人未支付订单。","登录会员 → POST /order/cancelUserOrder?orderId=<他人订单> → 订单置为已关闭 → releaseSkuStockLock 释放库存锁 → 优惠券与积分按订单回滚","他人订单被强制关闭造成业务中断；取消动作会改写库存锁与优惠券状态，可被用于干扰秒杀/抢购；错误回滚还会污染账务。","会员入口统一走带归属校验的方法；cancelOrder 增加 memberId 入参（MQ 侧从消息体带出），对外入口限定当前会员；越权返回 403 并记日志。","@PostMapping(""/cancelUserOrder"")
+public CommonResult cancelUserOrder(Long orderId) {
+    UmsMember m = memberService.getCurrentMember();
+    OmsOrder o = orderMapper.selectByPrimaryKey(orderId);
+    if (o == null || !m.getId().equals(o.getMemberId())) Asserts.fail(""不能取消他人订单！"");
+    portalOrderService.cancelOrder(orderId);
+    return CommonResult.success(null);
+}","订单/支付组","","待整改","2027-01-22",""
+"SEC-MALL-023","超时关单批处理暴露给任意会员，且批量改单不带状态条件，与支付成功存在竞争","中危","确认","批处理与定时任务","CWE-862","A01:2021","不适用（非 HKMA 认可机构，仅验技术维度）","订单取消/批处理","是","mall-portal","mall-portal/src/main/java/com/macro/mall/portal/service/impl/OmsPortalOrderServiceImpl.java","281","OmsPortalOrderServiceImpl#cancelTimeOutOrder / PortalOrderDao#updateOrderStatus","portalOrderDao.updateOrderStatus(ids, 4);   // XML: update oms_order set status=#{status} where id in (...)","批处理入口 `POST /order/cancelTimeOutOrder`（Controller:57-62）只要求登录，任一会员可反复触发全量超时关单；updateOrderStatus（PortalOrderDao.xml:69-76）只按 id 集合改状态，不带 status=0 条件，而 id 集合来自更早一次查询（L272-272），查询与更新之间刚被支付成功的订单（status=1）仍会被改成 4。定时任务 OrderTimeOutCancelTask 已被注释（L14 `//@Component`）未启用，生产实际依赖该 HTTP 接口与 MQ，均无单实例控制。","会员 A 触发 POST /order/cancelTimeOutOrder → 查出 status=0 的订单集合 → 会员 B 此刻支付成功（paySuccess 置 1）→ updateOrderStatus 覆盖为 4 → 已付款订单被关闭且库存被释放","已付款订单被关闭导致""钱收了单没了""，需退款与赔付客户；任意会员可高频触发批处理放大竞争窗口，造成全站订单状态异常。","批处理入口移出会员端（改后台资源或调度中心触发）；UPDATE 增加 and status=0 并按影响行数判断；单条处理时加乐观锁或分布式锁保证单实例；恢复定时任务时同样加锁。","UPDATE oms_order SET status = 4
+WHERE id IN (...) AND status = 0
+-- 影响行数为 0 表示状态已被其他流程改变，跳过后续库存/积分回滚","订单/支付组","","待整改","2027-01-22",""
+"SEC-MALL-024","库存锁定先查后改且无并发控制，可超卖；支付扣减库存无下限条件","中危","确认","并发与线程安全","CWE-362","A04:2021","不适用（非 HKMA 认可机构，仅验技术维度）","下单/库存","是","mall-portal","mall-portal/src/main/java/com/macro/mall/portal/service/impl/OmsPortalOrderServiceImpl.java","737","OmsPortalOrderServiceImpl#lockStock / #hasStock","PmsSkuStock skuStock = skuStockMapper.selectByPrimaryKey(cartPromotionItem.getProductSkuId());
+skuStock.setLockStock(skuStock.getLockStock() + cartPromotionItem.getQuantity());
+skuStockMapper.updateByPrimaryKeySelective(skuStock);","lockStock（L734-740）先按主键读出 lock_stock，在 Java 侧加法后整行更新，属典型 read-modify-write；hasStock 的库存判断（L745-755）与随后的锁定之间同样无锁。并发下单时后写覆盖先写，导致锁定库存丢失。paySuccess 调用的 updateSkuStock（PortalOrderDao.xml:50-68）扣减真实库存也不带 stock >= qty 条件。","两个会员同时对库存 1 的 SKU 下单 → 都通过 hasStock → 都读到 lock_stock=0 → 各自写入 1 → 实际锁定 2 件但 lock_stock=1 → 两单都被受理并发货","超卖导致无法发货、取消订单与赔付；库存可被减为负数后，秒杀/促销的库存判断全部失真，还可被用来放大活动损失。","改为带条件的原子更新并校验影响行数，为 0 时回滚并提示库存不足；或对 SKU 行使用 select ... for update；支付扣减库存同样加 stock >= qty 条件。","UPDATE pms_sku_stock
+SET lock_stock = lock_stock + #{qty}
+WHERE id = #{skuId} AND stock - lock_stock >= #{qty}
+-- 影响行数为 0 → 抛""库存不足""并回滚事务","商品/库存组","","待整改","2027-01-22",""
+"SEC-MALL-025","MQ 消费端把消息当可信输入，叠加生产 MQ 弱口令，可伪造关单消息批量关闭订单","高危","确认","消息中间件","CWE-345","A08:2021","不适用（非 HKMA 认可机构，仅验技术维度）","订单取消/异步","是","mall-portal","mall-portal/src/main/java/com/macro/mall/portal/component/CancelOrderReceiver.java","23","CancelOrderReceiver#handle","@RabbitListener(queues = ""mall.order.cancel"")
+@RabbitHandler
+public void handle(Long orderId){
+    portalOrderService.cancelOrder(orderId);
+}","消费端把消息体（只有 orderId）当作可信输入，无来源系统标识、无签名、无时间窗校验，直接触发关单、释放库存锁、回滚优惠券与积分。生产 RabbitMQ 使用 mall/mall 弱口令且未启用 TLS 与来源限制（application-prod.yml:29-34），任何能连上 broker 的主体都可向 mall.order.direct / mall.order.cancel 投递伪造消息。","用 mall/mall 连接 rabbit:5672（vhost /mall）→ 向 exchange mall.order.direct、routingKey mall.order.cancel 批量投递 orderId=1..N → CancelOrderReceiver 逐条 cancelOrder → 全站未支付订单被关闭、库存锁与优惠券被回滚","批量关单造成业务中断与库存/优惠券账务错乱；消费逻辑一旦扩展到退款或入账，同一入口直接变成资金通道；伪造消息与正常消息在日志上无法区分，事后追溯困难。","消息体加来源系统标识、时间戳与 HMAC 签名并在消费端校验；MQ 改强口令、启用 TLS 与 vhost 最小权限；消费端校验订单状态与消息时效（超 TTL 丢弃），并落消费幂等表。","@RabbitHandler
+public void handle(CancelOrderMessage msg){
+    if (!signer.verify(msg) || System.currentTimeMillis() - msg.getTs() > 600_000) return;
+    portalOrderService.cancelOrder(msg.getOrderId());
+}","订单/支付组","","待整改","2026-12-30",""
+"SEC-MALL-026","支付宝异步通知验签后未校验 app_id / seller_id / 金额一致性","中危","确认","交易与业务逻辑","CWE-345","A04:2021","不适用（非 HKMA 认可机构，仅验技术维度）","订单支付","是","mall-portal","mall-portal/src/main/java/com/macro/mall/portal/service/impl/AlipayServiceImpl.java","91","AlipayServiceImpl#notify","if (signVerified) {
+    String tradeStatus = params.get(""trade_status"");
+    if(""TRADE_SUCCESS"".equals(tradeStatus)){
+        portalOrderService.paySuccessByOrderSn(outTradeNo,1);
+    }
+}","notify 用 AlipaySignature.rsaCheckV1 校验签名（L86），但验签通过后只取 trade_status 与 out_trade_no 就落库（L91-97）：未校验 app_id、seller_id 是否为本商户，未校验 total_amount 是否等于订单 pay_amount，也未校验订单与交易的对应关系。签名只证明""报文由平台签发""，不证明""这笔钱付给了本商户的这个订单""。prod 的 notifyUrl 为空（application-prod.yml:56），异步通知当前未接线，但 /alipay/notify 仍在免鉴权白名单内、可被直接 POST。","在可触及的任一支付宝应用下创建 out_trade_no=受害者订单号、金额 0.01 的交易并支付 → 取得平台签名后的通知参数 → 原样 POST /alipay/notify（无 Authorization）→ rsaCheckV1 通过 → 以 0.01 元核销该订单","若验签公钥未按应用隔离或存在商户号复用，可用低额交易核销高额订单；即便公钥隔离成立，缺少金额一致性校验也使任何金额偏差无法被发现，属于支付回调的最小必备校验缺失。","验签后依次校验 app_id、seller_id、total_amount 与订单 pay_amount、out_trade_no 存在性；以支付宝 trade_no 建唯一索引做消费幂等；notify 接口限制来源并把处理结果落审计表。","if (!StrUtil.equals(alipayConfig.getAppId(), params.get(""app_id""))) return ""failure"";
+OmsOrder order = portalOrderService.getOrderByOrderSn(params.get(""out_trade_no""));
+if (order == null) return ""failure"";
+if (new BigDecimal(params.get(""total_amount"")).compareTo(order.getPayAmount()) != 0) return ""failure"";","订单/支付组","","待整改","2027-01-22",""
+"SEC-MALL-027","退货申请由请求体决定订单号与金额且无归属校验","中危","确认","交易与业务逻辑","CWE-472","A04:2021","不适用（非 HKMA 认可机构，仅验技术维度）","退货/退款","是","mall-portal","mall-portal/src/main/java/com/macro/mall/portal/service/impl/OmsPortalOrderReturnApplyServiceImpl.java","24","OmsPortalOrderReturnApplyServiceImpl#create","OmsOrderReturnApply realApply = new OmsOrderReturnApply();
+BeanUtils.copyProperties(returnApply,realApply);
+realApply.setStatus(0);
+return returnApplyMapper.insert(realApply);","退货申请把请求体（OmsOrderReturnApplyParam）整对象拷入实体落库：orderId、orderSn、memberUsername、productPrice、productRealPrice、productCount 全部由前端决定；服务端既不校验订单是否属于当前会员，也不回查订单明细核对价格与可退数量，只把 status 强制置 0。","登录会员 → POST /returnApply/create {""orderId"":<他人订单>,""productPrice"":99999,""productCount"":99,""productName"":""...""} → 生成一条退货申请记录 → 后台按申请值审批退款","可对他人订单发起退货，并以任意申报金额与数量申请退款，若后台按申报值计算退款额即形成资金损失；同时污染退货台账与客户信用记录。","服务端按 orderId 回查订单与明细，校验归属、订单状态（已发货/已完成）与商品是否属于该订单；退款金额与数量由服务端按明细计算；请求体只保留 orderId、明细 id、原因与凭证。","OmsOrder order = orderMapper.selectByPrimaryKey(param.getOrderId());
+if (order == null || !memberService.getCurrentMember().getId().equals(order.getMemberId())) Asserts.fail(""订单不存在"");
+OmsOrderItem item = orderItemMapper.selectByPrimaryKey(param.getOrderItemId());
+realApply.setProductRealPrice(item.getRealAmount());
+realApply.setProductCount(Math.min(param.getProductCount(), item.getProductQuantity()));","订单/支付组","","待整改","2027-01-22",""
+"SEC-MALL-028","支付宝查询异常时对空响应解引用导致 500","低危","确认","异常与日志","CWE-476","A04:2021","不适用（非 HKMA 认可机构，仅验技术维度）","订单支付","否","mall-portal","mall-portal/src/main/java/com/macro/mall/portal/service/impl/AlipayServiceImpl.java","129","AlipayServiceImpl#query","} catch (AlipayApiException e) {
+    log.error(""查询支付宝账单异常！"",e);
+}
+if(response.isSuccess()){","alipayClient.execute 抛 AlipayApiException 时被 catch 后仅记录日志，response 仍为 null，紧接着 L129 直接调用 response.isSuccess() → NPE → 500；异常路径与正常路径共用同一变量且未判空。该接口在免鉴权白名单内，可被外部直接触发异常分支。","GET /alipay/query?outTradeNo=xxx&tradeNo=yyy（构造使支付宝网关超时或返回错误）→ execute 抛异常 → response 为 null → NPE → 500 并输出堆栈","单点请求返回 500，影响可用性与监控噪声；异常堆栈可能泄露内部类名与调用链（结合 SEC-MALL-014）。","对 response 判空并返回明确状态；异常分支统一返回业务错误码，不向调用方暴露堆栈。","} catch (AlipayApiException e) {
+    log.error(""查询支付宝账单异常！"",e);
+    return ""UNKNOWN"";
+}
+if (response == null) { return ""UNKNOWN""; }","订单/支付组","","待整改","2027-03-22",""
+"SEC-MALL-029","portal 生产配置明文弱口令：数据库 reader/123456、Redis 空口令、RabbitMQ mall/mall、Druid druid/druid","中危","确认","配置与密钥","CWE-798","A05:2021","不适用（非 HKMA 认可机构，仅验技术维度）","通用","是","mall-portal","mall-portal/src/main/resources/application-prod.yml","8","spring.datasource / redis / rabbitmq / druid","username: reader
+password: 123456
+...
+password:            # redis 口令留空
+...
+username: mall
+password: mall","portal 生产 profile 中数据库账号口令（L7-8）、Druid 监控口令（L16-17）、RabbitMQ 账号口令（L33-34）均为明文弱值，Redis 口令显式留空（L27）；支付宝私钥/公钥虽为占位符，同样以明文键写在仓库（L52-54）。这些值随代码库与镜像分发，任何接触制品的人都能直连中间件；RabbitMQ 弱口令直接支撑 SEC-MALL-025 的伪造关单。","获取仓库/镜像 → 读取 application-prod.yml → 以 reader/123456 直连 jdbc:mysql://db:3306/mall 读全量会员与订单 → 以 mall/mall 连 RabbitMQ 投递伪造消息 → 以 druid/druid 登录 /druid/ 看 SQL 与内部 URI","数据层与消息层直接暴露：可读取全量会员手机号、收货地址与订单金额；可向队列注入伪造关单消息；口令无法在不改代码的情况下轮换，泄露后长期有效。","全部改为环境变量/配置中心注入并纳入密钥管理；Redis 设强口令且仅允许应用网段；RabbitMQ 使用最小权限账号并启用 TLS；支付宝私钥入密钥管理系统，仓库内不留任何真实值。","password: ${DB_PASSWORD}
+...
+password: ${REDIS_PASSWORD}
+...
+username: ${MQ_USER}
+password: ${MQ_PASSWORD}","运维/安全组","","待整改","2027-01-22",""
+"SEC-MALL-030","portal 侧 Swagger / Actuator / Druid 处于免鉴权白名单且生产未关闭","中危","确认","配置与密钥","CWE-200","A05:2021","不适用（非 HKMA 认可机构，仅验技术维度）","通用","否","mall-portal","mall-portal/src/main/resources/application.yml","31","secure.ignored.urls / springdoc / druid StatViewServlet","- /actuator/**
+- /druid/**
+- /swagger-ui/
+- /v3/api-docs/*","portal 与后台同样把 /actuator/**、/druid/**、/swagger-ui/、/v3/api-docs/* 放进免鉴权白名单（application.yml:24-25、31-32），springdoc 在基础配置开启（L39-54）且 prod 未关闭，Druid 监控台仅靠 druid/druid。与 SEC-MALL-005/012 同类问题在 portal 模块独立存在（独立的 application.yml 与独立部署）。【F17 回刷 2026-12-22】等级由低危升为中危：按 severity-and-mall-calibration_安全检测报告_20261222.md 1.2 要素 B 新增档位「审计/监控数据可被读取并重置」=2（Druid 控制台可读 SQL/URI 统计，且 resetEnable 默认可清空），A=4（白名单 + 默认口令等价无认证）/ B=2 → 中危。仅含 Swagger/Actuator 的同类条目（005 之外的 012、042）不受影响，仍为低危。","GET /v3/api-docs/mall-portal（无 Authorization）→ 获取 65 个接口路径、参数与模型 → GET /druid/index.html 用 druid/druid 登录 → 查看 SQL 与内部 URI","为越权与参数篡改提供精确靶点（如 /order/paySuccess、/order/cancelUserOrder 的参数名与类型），降低攻击成本；本身不直接泄露业务数据。","生产关闭 springdoc 与 Druid 监控台，并从白名单移除对应路径；Actuator 只保留 health 且限制来源网段。","springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false","运维/安全组","","待整改","2027-01-22",""
+"SEC-MALL-031","portal 全局 CORS 允许任意源且允许携带凭证","低危","确认","接口协议安全","CWE-942","A05:2021","不适用（非 HKMA 认可机构，仅验技术维度）","通用","否","mall-portal","mall-portal/src/main/java/com/macro/mall/portal/config/GlobalCorsConfig.java","23","GlobalCorsConfig#corsFilter","config.addAllowedOriginPattern(""*"");
+config.setAllowCredentials(true);
+config.addAllowedHeader(""*"");
+config.addAllowedMethod(""*"");","portal 的 CorsFilter 对 /** 反射任意 Origin，同时开启 allowCredentials 并放开全部头与方法。当前会员端用 Header 携带 JWT，浏览器不会自动附带该凭据，实际危害有限；但一旦前端把令牌迁到 Cookie 或引入会话 Cookie，即升级为跨站读取会员订单与地址。与 SEC-MALL-013 同类，portal 模块独立存在。","恶意站点 fetch('https://portal-host/order/detail/1', {credentials:'include'}) → 响应头反射来源且 Allow-Credentials: true → 读取响应体","属纵深防御缺失：当前不构成直接利用链，但为后续引入 Cookie 会话埋下严重隐患。","改为固定域名白名单（addAllowedOrigin），生产禁止通配；非必要不开启 allowCredentials。","config.addAllowedOrigin(""https://portal.example.com"");
+config.setAllowCredentials(true);","会员前端/安全组","","待整改","2027-03-22",""
+"SEC-MALL-032","会员信息接口回传本人口令 BCrypt 哈希","低危","确认","敏感数据与加密","CWE-200","A01:2021","不适用（非 HKMA 认可机构，仅验技术维度）","会员资料","否","mall-portal","mall-portal/src/main/java/com/macro/mall/portal/controller/UmsMemberController.java","69","UmsMemberController#info","UmsMember member = memberService.getCurrentMember();
+return CommonResult.success(member);","getCurrentMember 返回 MemberDetails 持有的 UmsMember 实体（含 password 字段，mall-mbg/model/UmsMember.java:16 无 @JsonIgnore），/sso/info 直接把它放进响应体，序列化时输出 BCrypt 哈希。泄露范围仅限调用者本人，故等级低于 SEC-MALL-007。","登录任一会员 → GET /sso/info → 响应 JSON 含 password 字段（BCrypt 哈希）","口令哈希外泄到客户端与前端日志、浏览器缓存、代理日志，可被离线爆破；若同一口令在别处复用则扩大影响。","响应改用不含 password 的 VO，或在实体 password 字段加 @JsonIgnore。","@JsonIgnore
+private String password;","会员账号组","","待整改","2027-03-22",""
+"SEC-MALL-033","搜索服务全部接口无鉴权，任何人可重建、删除、覆盖商品索引","高危","确认","授权与越权","CWE-306","A01:2021","不适用（非 HKMA 认可机构，仅验技术维度）","商品搜索","否","mall-search","mall-search/src/main/java/com/macro/mall/search/controller/EsProductController.java","32","EsProductController#importAllList / #delete / #create","// pom.xml:20-35 仅 mall-mbg + spring-boot-starter-data-elasticsearch，无 mall-security、无 spring-boot-starter-security
+@RequestMapping(value = ""/importAll"", method = RequestMethod.POST)
+public CommonResult<Integer> importAllList() { return CommonResult.success(esProductService.importAll()); }","本模块没有任何鉴权层：pom.xml 只依赖 mall-mbg 与 spring-boot-starter-data-elasticsearch，全仓 spring-boot-starter-security 仅出现在 mall-security 与 mall-demo；模块内无 SecurityFilterChain、无 HandlerInterceptor、无 @PreAuthorize（grep ""Security|Interceptor|Filter"" 仅命中 ES 的 withFilter）。因此 8 个映射接口全部默认放行，其中 importAll（全量重建索引）、delete/{id}（删除文档）、delete/batch（批量删除）、create/{id}（写入/覆盖文档）是写操作，delete/{id} 甚至用 GET。生产 profile 同样未引入任何安全配置。","curl -X POST http://search:8081/esProduct/importAll（无任何凭据）→ 索引被整体重建；curl http://search:8081/esProduct/delete/1 → 该商品从搜索结果消失；POST /esProduct/delete/batch?ids=1,2,3 → 批量删除","可清空或污染整个 pms 索引，前台搜索页整体失效或返回被篡改价格/库存/标题/图片的伪造商品；重建接口可被反复触发放大资源消耗；搜索是电商主流量入口，直接造成可用性与商品展示完整性问题。","引入 mall-security（或最小化 spring-boot-starter-security + JWT 过滤器）：读接口放行，写接口纳入后台资源权限；delete/{id} 改为 DELETE 方法；网关层限制 /esProduct/** 仅内网可达并加频控。","// SecurityConfig 片段
+http.authorizeHttpRequests(reg -> reg
+    .requestMatchers(HttpMethod.GET, ""/esProduct/search"", ""/esProduct/search/simple"", ""/esProduct/recommend/**"", ""/esProduct/search/relate"").permitAll()
+    .anyRequest().hasAuthority(""search:admin""));","搜索/运维组","","待整改","2026-12-30",""
+"SEC-MALL-034","ES 集群无账号口令与 TLS，生产库明文弱口令","中危","确认","配置与密钥","CWE-306","A05:2021","不适用（非 HKMA 认可机构，仅验技术维度）","商品搜索/通用","否","mall-search","mall-search/src/main/resources/application-prod.yml","20","spring.elasticsearch.uris / spring.datasource","  elasticsearch:
+    uris: es:9200        # 无 username/password，无 https
+  datasource:
+    username: reader
+    password: 123456","生产配置中 Elasticsearch 仅给出 uris: es:9200，未提供任何凭证与 TLS（L19-20）；MySQL 为 reader/123456 明文（L4-5），Druid 监控为 druid/druid（L13-14）。任何能访问 9200 的主体可完全绕过应用直接读写/删除 pms 索引；DB 只读账号可直连读取全量商品与库结构。","内网任一主机 curl http://es:9200/_cat/indices → 列出索引；POST /pms/_delete_by_query 清空文档；PUT /pms/_doc/1 写入伪造商品；mysql -ureader -p123456 -hdb mall 读取 pms_product 全表","索引可被清空（搜索瘫痪）或写入虚假商品（价格/库存/图片），完全绕过 033 的应用层校验；DB 弱口令泄露商品库结构与数据，为注入与爬取提供便利。","ES 启用账号口令与 TLS（至少绑定内网 + IP 白名单）；DB 口令改环境变量/配置中心注入并纳入密钥管理；Druid 监控台生产关闭；建立凭证轮换流程。","  elasticsearch:
+    uris: ${ES_URIS}
+    username: ${ES_USER}
+    password: ${ES_PASSWORD}
+  datasource:
+    password: ${DB_PASSWORD}","运维/安全组","","待整改","2027-01-22",""
+"SEC-MALL-035","索引全量重建一次性加载全部商品，无分批、无并发控制、无失败回滚","中危","确认","批处理与定时任务","CWE-400","A04:2021","不适用（非 HKMA 认可机构，仅验技术维度）","商品搜索/索引重建","否","mall-search","mall-search/src/main/java/com/macro/mall/search/service/impl/EsProductServiceImpl.java","46","EsProductServiceImpl#importAll","List<EsProduct> esProductList = productDao.getAllEsProductList(null);
+Iterable<EsProduct> esProductIterable = productRepository.saveAll(esProductList);","importAll（L45-55）用一条 SQL 把 pms_product 与两张属性表 LEFT JOIN 的结果一次性映射成 List 放入内存（行数为商品数的数十倍），再 saveAll 全量写 ES；无分批、无大小上限、无单实例控制、无进度与断点。create 与 importAll 并发会重复覆盖同一文档。叠加 033 的无鉴权，该接口可被任意主体反复触发。","POST /esProduct/importAll（无凭据）连续并发调用 → 每次都在堆内存中构造全量商品列表并全量写 ES → 商品量达十万级时 Old GC 频繁直至 OOM；重建期间索引处于半更新状态，前台搜索出现商品缺失或重复","商品量大时 JVM OOM 重启；搜索可用性抖动；重建失败后只能整体重跑，无法续跑；并发重建造成写入放大与版本冲突。","按 id 区间分批（每批 500–1000）读取与写入；单实例控制（Redis 分布式锁或数据库标记位）；完成后用别名切换（pms_v1 → 别名 pms）避免半更新；接口加鉴权与频控。","long maxId = 0L;
+while (true) {
+    List<EsProduct> batch = productDao.getEsProductListAfterId(maxId, 1000);
+    if (batch.isEmpty()) break;
+    productRepository.saveAll(batch);
+    maxId = batch.get(batch.size() - 1).getId();
+}","搜索/运维组","","待整改","2027-01-22",""
+"SEC-MALL-036","搜索 DSL 全文写入 info 日志并经 logstash 外送","低危","确认","异常与日志","CWE-532","A09:2021","不适用（非 HKMA 认可机构，仅验技术维度）","商品搜索/日志","否","mall-search","mall-search/src/main/java/com/macro/mall/search/service/impl/EsProductServiceImpl.java","151","EsProductServiceImpl#search / #recommend / #searchRelatedInfo","LOGGER.info(""DSL:{}"", nativeQuery.getQuery().toString());","三处（L151、L203、L237）把完整 DSL 以 info 级别打印，其中包含用户原始搜索关键词；日志经 logstash 外送（application-prod.yml:29-30），可被运维与日志平台读取。关键词未做截断与转义，含换行时可伪造日志行（日志注入）。","用户以含手机号或换行符的关键词调用 GET /esProduct/search?keyword=... → 原始关键词进入 DSL 并被 info 日志记录 → logstash 采集外送；换行可伪造一条看似正常的日志","用户搜索词（可能含手机号、身份证等自填内容）落盘并外送，构成超出声明范围的个人信息留存；日志注入影响审计可信度。","降为 debug 级；打印前截断至 200 字符并转义 CR/LF；生产日志级别关闭该类输出。","if (LOGGER.isDebugEnabled()) {
+    LOGGER.debug(""DSL:{}"", StrUtil.maxLength(nativeQuery.getQuery().toString().replaceAll(""[\\r\\n]"", ""_""), 200));
+}","搜索/运维组","","待整改","2027-03-22",""
+"SEC-MALL-037","分页与批量参数无上限校验","低危","确认","接口协议安全","CWE-770","A04:2021","不适用（非 HKMA 认可机构，仅验技术维度）","商品搜索","否","mall-search","mall-search/src/main/java/com/macro/mall/search/controller/EsProductController.java","71","EsProductController#search / #delete(batch)","@RequestParam(required = false, defaultValue = ""0"") Integer pageNum,
+@RequestParam(required = false, defaultValue = ""5"") Integer pageSize
+...
+public CommonResult<Object> delete(@RequestParam(""ids"") List<Long> ids)","全部接口无 @Validated，pageNum/pageSize 直接透传给 PageRequest.of（EsProductServiceImpl.java:88、:94、:162），delete/batch 的 ids 列表无数量上限（L50）。pageSize 超 ES 默认 max_result_window（10000）时直接抛异常返回 500；ids 过大时请求体与批量删除同时放大。","GET /esProduct/search?pageSize=10000&pageNum=1 连续请求（无凭据）→ 单次返回上万条商品文档；POST /esProduct/delete/batch 携带数万个 id → 一次性构造等量实体并批量删除","单请求资源占用与响应体过大，配合 033 的无鉴权可被用于放大资源消耗；异常参数导致 500 并暴露堆栈。","pageSize 上限 100、pageNum 上限 1000；ids 数量上限 500 并对超限直接返回参数错误；统一在 Controller 层用 @Validated + @Max 约束。","@RequestParam(defaultValue = ""5"") @Max(100) Integer pageSize,
+@RequestParam(defaultValue = ""1"") @Min(1) @Max(1000) Integer pageNum
+...
+if (ids.size() > 500) Asserts.fail(""单次最多删除 500 条"");","搜索组","","待整改","2027-03-22",""
+"SEC-MALL-038","生产开启 Swagger/API 文档与 Druid 监控台","中危","确认","配置与密钥","CWE-200","A05:2021","不适用（非 HKMA 认可机构，仅验技术维度）","商品搜索/监控","否","mall-search","mall-search/src/main/resources/application.yml","23","springdoc.swagger-ui.enabled / Druid stat-view-servlet","springdoc:
+  swagger-ui:
+    enabled: true
+  api-docs:
+    enabled: true","springdoc 在基础配置中开启（application.yml:18-33）且生产 profile 未关闭，模块又完全没有鉴权层，故 /swagger-ui/ 与 /v3/api-docs 对任何访问者公开；application-prod.yml:13-14 另配 Druid 监控台 druid/druid，同样无应用层保护。与 A 轮 SEC-MALL-005/012 同类，本模块独立存在。【F17 回刷 2026-12-22】等级由低危升为中危：本模块无任何鉴权层，Druid 监控台仅默认口令 druid/druid 且 resetEnable 默认开启，按要素 B「审计/监控数据可被读取并重置」=2，A=4 / B=2 → 中危（与 A-1 的 005 同口径；与仅含 Swagger 的 012/042 区分）。","GET /v3/api-docs/mall-search（无凭据）→ 取得 8 个接口的路径、参数与模型；GET /druid/index.html → druid/druid 登录后查看 SQL 与 URI 统计","为 033 的未授权写操作提供精确靶点（importAll/delete 的方法与参数），降低攻击成本；Druid 暴露 SQL 原文与库表结构。","生产关闭 springdoc 与 Druid 监控台；确需保留时限定内网来源并改强口令。","springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false","运维/安全组","","待整改","2027-01-22",""
+"SEC-MALL-039","全部 13 个接口无鉴权（SecurityFilterChain 全域 permitAll 且无认证入口），GET /brand/delete/{id} 可未授权删除品牌","高危","确认","授权与越权","CWE-306","A01:2021","不适用（非 HKMA 认可机构，仅验技术维度）","商品品牌（pms_brand）","否","mall-demo","mall-demo/src/main/java/com/macro/mall/demo/config/SecurityConfig.java","35","SecurityConfig#filterChain:33-37 / DemoController#deleteBrand:71,73","httpSecurity.authorizeHttpRequests(registry -> registry.requestMatchers(""/**"").permitAll());
+
+// DemoController.java:71
+@RequestMapping(value = ""/brand/delete/{id}"", method = RequestMethod.GET)","SecurityConfig 装配了 SecurityFilterChain，但规则只有 requestMatchers(""/**"").permitAll()（L35）；全模块无 formLogin/httpBasic/OncePerRequestFilter，也无 @PreAuthorize 与注册的 HandlerInterceptor，因此 Bean UserDetailsService（L44-59）与 PasswordEncoder（L39-42）永远不会被调用——是摆设而非鉴权。13 个接口（/brand/** 6 个、/template/** 7 个）全部免登录。其中 /brand/delete/{id} 用 GET 实现，不受 Spring Security 默认 CSRF 保护，可直接利用；/brand/create（L39）、/brand/update/{id}（L55）当前被默认开启的 CSRF 过滤器拦住（无 token 返回 403，且工程内无任何页面渲染 _csrf，外部取不到 token），属框架默认值带来的偶然防护，一旦配置 csrf(AbstractHttpConfigurer::disable) 即变为可未授权调用。","GET http://demo:8082/brand/delete/1（无 Authorization、无 Cookie）→ DemoController#deleteBrand:73 → DemoServiceImpl#deleteBrand:45 → PmsBrandMapper#deleteByPrimaryKey → pms_brand 行被删除；遍历 id 可批量清空品牌。POST 写接口需先绕过默认 CSRF（当前取不到 token，故暂不可直接利用，但无鉴权是事实）","品牌是商品展示的关联维度（pms_product.brand_id）：批量删除后前台商品列表丢失品牌名与 logo、按品牌筛选结果为空，属展示完整性与可用性问题；新增/改名可植入钓鱼 logo/bigPic URL（PmsBrandDto 的 logo、bigPic 无域名白名单）或误导性品牌名。数据不含资金与个人信息，故不上调为严重。","把 filterChain 收敛为最小白名单并装配认证入口（本模块当前连认证入口都没有，需先确定用 mall-security 的 JWT 还是表单登录）；写接口纳入资源权限；/brand/delete/{id} 改为 DELETE 方法；网关层限制 /brand/** 仅后台网段可达。","SecurityFilterChain filterChain(HttpSecurity http, JwtAuthenticationFilter jwtFilter) throws Exception {
+    http.authorizeHttpRequests(r -> r
+            .requestMatchers(""/swagger-ui/**"", ""/v3/api-docs/**"").permitAll()
+            .requestMatchers(HttpMethod.DELETE, ""/brand/**"").hasAuthority(""pms:brand:delete"")
+            .requestMatchers(HttpMethod.POST, ""/brand/**"").hasAuthority(""pms:brand:update"")
+            .anyRequest().authenticated())
+        .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class)
+        .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS));
+    return http.build();
+}","示例工程/商品组","","待整改","2026-12-30",""
+"SEC-MALL-040","数据库以 root/root 明文连接且 useSSL=false，模块只有一份配置、无 profile 覆盖","中危","确认","配置与密钥","CWE-798","A05:2021","不适用（非 HKMA 认可机构，仅验技术维度）","通用（数据源）","否","mall-demo","mall-demo/src/main/resources/application.yml","9","spring.datasource（url:8 / username:9 / password:10）","url: jdbc:mysql://localhost:3306/mall?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai&useSSL=false
+username: root
+password: root","datasource 使用 MySQL 超级用户 root、口令同为 root 的明文常量（L9-10），连接串显式 useSSL=false（L8）。本模块 resources 下只有 application.yml 一份配置，不存在 application-prod.yml 覆盖，因此明文口令在任何 profile 下都成立；口令随源码与镜像分发，且无法在不改代码的情况下轮换。相比 A-1 的 SEC-MALL-006（只读账号 reader/123456），此处权限为 root，可 DDL 与跨库读写。","获取仓库或镜像 → 读 application.yml:9-10 → mysql -uroot -proot 连 localhost:3306/mall → 可 DROP 表、改订单金额、替换 ums_admin 口令哈希；useSSL=false 使口令与结果集在网络上明文传输","数据面完全暴露且为超级用户权限：可破坏全库（含订单与后台账号），造成业务中断与资金数据被篡改；凭据无法轮换，泄露后只能改代码重发版。","改为环境变量/配置中心注入；应用账号降为最小权限（仅 pms_brand 读写）；开启 TLS 或走内网加密通道；若本模块仅用于演示，应在构建阶段排除其配置文件，避免随父工程打进生产镜像。","url: jdbc:mysql://${DB_HOST}:3306/mall?...&useSSL=true
+username: ${DB_USER}
+password: ${DB_PASSWORD}","运维/安全组","","待整改","2027-01-22",""
+"SEC-MALL-041","分页与全量列表无上限，pageSize<=0 时 PageHelper 退化为全表查询","低危","确认","接口协议安全","CWE-770","A04:2021","不适用（非 HKMA 认可机构，仅验技术维度）","商品品牌","否","mall-demo","mall-demo/src/main/java/com/macro/mall/demo/controller/DemoController.java","87","DemoController#listBrand:87-91 / #getBrandList:34 / DemoServiceImpl#listBrand:50-53","@RequestParam(value = ""pageSize"", defaultValue = ""3"") Integer pageSize
+...
+demoService.listBrand(pageNum, pageSize);
+
+// DemoServiceImpl.java:51
+PageHelper.startPage(pageNum, pageSize);","pageNum/pageSize 由请求参数直接进入 PageHelper.startPage，无上下界校验（L87-89）。PageHelper 在 pageSize<=0 时不施加 LIMIT，查询退化为全表返回；pageSize 取大值则单次响应体随参数线性放大。另 /brand/listAll（L32-35）直接 selectByExample 全表返回，无任何分页。接口本身免鉴权（见 039），可与未授权访问叠加。","GET /brand/list?pageSize=0 → 返回 pms_brand 全表；GET /brand/list?pageSize=1000000 → 单次响应体放大；GET /brand/listAll → 全表","低成本批量拉取品牌主数据；大 pageSize 造成数据库与响应体内存压力，配合 039 的免鉴权可并发放大。品牌数据本身公开，故列低危。","分页参数加白名单校验（pageNum>=1、1<=pageSize<=100，越界直接拒绝）；全量接口改为分页或加导出权限；给 PageHelper 设置全局 pageSize 上限。","if (pageNum == null || pageNum < 1 || pageSize == null || pageSize < 1 || pageSize > 100) {
+    return CommonResult.failed(""分页参数非法"");
+}","示例工程/商品组","","待整改","2027-03-22",""
+"SEC-MALL-042","springdoc/Swagger 与 api-docs 全开且免鉴权，暴露 13 个接口与出站代理路径","低危","确认","配置与密钥","CWE-200","A05:2021","不适用（非 HKMA 认可机构，仅验技术维度）","通用（接口文档）","否","mall-demo","mall-demo/src/main/resources/application.yml","40","springdoc（swagger-ui:36-42 / api-docs:43-47）/ SpringDocConfig#mallAdminOpenAPI:24-43","springdoc:
+  swagger-ui:
+    enabled: true
+  api-docs:
+    enabled: true","基础配置即开启 swagger-ui 与 /v3/api-docs（L35-47），模块只有这一份配置，无生产关闭逻辑；SpringDocConfig 还注册了 Authorization bearer securityScheme（L35-42），容易让调用方误以为接口需要令牌，实际 SecurityConfig 对 /** permitAll。文档把 /brand/** 与 /template/** 的完整参数模型一并公开。","GET http://demo:8082/v3/api-docs → 返回全部接口、参数与模型；GET /swagger-ui/index.html → 可视化调用页","攻击者无需猜测路径即可拿到全部入口与参数结构，把 039 的利用成本降到最低；文档本身不泄露数据，故列低危。","生产关闭 api-docs 与 swagger-ui（或按 profile 关闭）；确需保留时加后台鉴权与内网 IP 白名单；移除误导性的 bearer scheme 声明，或在真正接入鉴权后再声明。","springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false","示例工程/运维组","","待整改","2027-03-22",""
+"SEC-MALL-043","唯一配置将 com.macro.mall 日志级别固定为 debug，MyBatis SQL 与绑定参数落盘","低危","确认","异常与日志","CWE-532","A09:2021","不适用（非 HKMA 认可机构，仅验技术维度）","通用（日志）","否","mall-demo","mall-demo/src/main/resources/application.yml","29","logging.level.com.macro.mall / DemoController#createBrand:46,49 / #updateBrand:62,65","logging:
+  level:
+    root: info
+    com.macro.mall: debug","模块只有一份配置，com.macro.mall 固定为 debug（L26-29），无 prod profile 覆盖。该级别下 MyBatis 会打印完整 SQL 与绑定参数，DemoController 还会输出 createBrand/updateBrand 的入参对象。同时 pom.xml:32-35 引入了 logstash-logback-encoder（表明日志有集中外送意图），但仓库内无 logback-spring.xml，当前外送未启用。","读取仓库/镜像中的应用日志（或接入日志平台后检索）→ 得到 SQL 语句、表名与品牌入参（含 logo/bigPic 外部 URL）","泄露库表结构与调用参数，为注入与越权提供靶点；当前外送未启用、参数本身非敏感，故列低危。若后续接上 logstash 且日志含手机号/证件号，等级需上调。","生产改为 info（或按包精确到 com.macro.mall.demo.controller），仅排障时临时开 debug；接入 logstash 前先确认日志中无客户个人信息并配置脱敏。","logging:
+  level:
+    root: info
+    com.macro.mall: info","示例工程/运维组","","待整改","2027-03-22",""

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.bank.mbank.mapper.TransferRecordMapper">
+
+    <insert id="insert" parameterType="com.bank.mbank.model.TransferRecordDO" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO t_transfer_record (cust_no, payer_card_no, payee_card_no, payee_name, amount, remark, status, create_time)
+        VALUES (#{custNo}, #{payerCardNo}, #{payeeCardNo}, #{payeeName}, #{amount}, #{remark}, #{status}, #{createTime})
+    </insert>
+
+    <select id="selectByCardNo" resultType="com.bank.mbank.model.TransferRecordDO">
+        SELECT id, cust_no, payer_card_no, payee_card_no, payee_name, amount, remark, status, create_time
+        FROM t_transfer_record
+        WHERE payer_card_no = #{cardNo}
+        ORDER BY ${sortField}
+        LIMIT 200
+    </select>
+
+    <select id="sumToday" resultType="java.math.BigDecimal">
+        SELECT COALESCE(SUM(amount), 0)
+        FROM t_transfer_record
+        WHERE payer_card_no = #{cardNo}
+          AND status = 'SUCCESS'
+          AND create_time &gt;= CURDATE()
+    </select>
+
+</mapper>

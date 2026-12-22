@@ -1,0 +1,15 @@
+spring:
+  profiles: prod
+  datasource:
+    url: jdbc:mysql://${DB_HOST}:3306/mbank?useSSL=true&characterEncoding=utf8
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+mbank:
+  statement:
+    dir: /data/statement
+
+logging:
+  level:
+    com.bank.mbank: info

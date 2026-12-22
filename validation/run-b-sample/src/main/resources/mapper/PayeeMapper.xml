@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.bank.mbank.mapper.PayeeMapper">
+
+    <insert id="insert" parameterType="com.bank.mbank.model.PayeeDO" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO t_payee (cust_no, payee_card_no, payee_name, bank_name)
+        VALUES (#{custNo}, #{payeeCardNo}, #{payeeName}, #{bankName})
+    </insert>
+
+    <select id="selectByCustNo" resultType="com.bank.mbank.model.PayeeDO">
+        SELECT id, cust_no, payee_card_no, payee_name, bank_name
+        FROM t_payee
+        WHERE cust_no = #{custNo}
+    </select>
+
+    <delete id="deleteByPrimaryKey">
+        DELETE FROM t_payee WHERE id = #{id}
+    </delete>
+
+</mapper>
