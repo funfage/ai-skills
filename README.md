@@ -6,9 +6,11 @@
 
 ```text
 skills/
-  hx-code-review/          代码评审 skill
-  hx-impact-analysis/      影响范围分析 skill
-  hx-java-decompile/       离线 jar 反编译与结构索引 skill
+  hx-code-review/           代码评审 skill
+  hx-impact-analysis/       影响范围分析 skill
+  hx-java-decompile/        离线 jar 反编译与结构索引 skill
+  hx-gateway-analysis/      Spring Cloud Gateway 网关注解与请求链路分析 skill
+  hx-architecture-analysis/ Java/Spring 项目架构四阶段分析 skill
 shared/                 公共脚本、模板和文档
 scripts/                仓库级校验与打包入口
 .github/workflows/      CI
@@ -59,6 +61,21 @@ python3.12 skills/hx-java-decompile/scripts/decompile.py app.jar -o decompile-ou
 # 无 Python 环境：纯 Shell 一键反编译
 bash skills/hx-java-decompile/scripts/decompile.sh app.jar decompile-output
 ```
+
+### 提示型 skill（无 CLI）
+
+`hx-gateway-analysis` 与 `hx-architecture-analysis` 是**提示型** skill：不含命令行入口，靠 SKILL.md 与 `references/` 约束 AI 的取证流程，只做静态分析，不执行构建、不修改业务代码。
+
+```bash
+# 打包后导入平台
+make package SKILL=hx-gateway-analysis
+make package SKILL=hx-architecture-analysis
+```
+
+- `hx-gateway-analysis`：过滤器链 order 顺序表、路由表、EventLoop 阻塞与响应式陷阱、鉴权限流灰度改造。不适用于 MVC 项目
+- `hx-architecture-analysis`：四阶段（骨架 → 链路 → 模式 → 重构），产出带 `文件:L行号` 证据的架构报告。不适用于网关（用 hx-gateway-analysis）与仅剩 jar 的场景（用 hx-java-decompile）
+
+两者均要求可视化只用**手写内嵌 SVG**，禁止外部 CDN，保证内网断网可打开。
 
 ## 输出
 
