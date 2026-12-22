@@ -37,3 +37,4 @@
 | hx-gateway-analysis | 0.1.0 | - | 2026-12-22 | 首版：Spring Cloud Gateway 网关分析，过滤器链 order 顺序表、阻塞与响应式风险、鉴权限流灰度改造 |
 | hx-gateway-analysis | 0.1.1 | - | 2026-12-22 | 新增「跨模块追一跳」规则：过滤器内的服务类封装调用必须追进实现，避免漏判阻塞 |
 | hx-architecture-analysis | 0.1.0 | - | 2026-12-22 | 首版：由 java-architecture-analyzer 移植并内网化（去平台绑定、仅手写 SVG、rg/grep 双备份），四阶段架构分析 |
+| hx-java-bank-security-audit | 1.0.0 | - | 2026-12-22 | 首版：香港手机银行 Java 后端白盒安全审计，20 维度 + 六阶段 + 证据/定级规则；以 mall-calibration 四模块校准，产出 43 条缺陷 |

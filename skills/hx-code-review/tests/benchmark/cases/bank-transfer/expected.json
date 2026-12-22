@@ -1,6 +1,6 @@
 {
   "name": "手机银行转账 40 行案例",
-  "source": "java-bank-security-audit/references/example-walkthrough.md",
+  "source": "hx-java-bank-security-audit/references/example-walkthrough.md",
   "expect_no_rule_findings": false,
   "issues": [
     { "id": "001", "title": "付款账户未校验归属", "rule_ids": [], "coverage": "ai" },
