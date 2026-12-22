@@ -28,6 +28,12 @@
 | hx-impact-analysis | 0.2.4 | hx-impact-analysis/v0.2.4 | 2026-12-08 | 修复 HTML 表格错位：固定布局、列宽和长路径换行 |
 | hx-impact-analysis | 0.3.0 | hx-impact-analysis/v0.3.0 | 2026-12-08 | 新增类型关系解析和 AI 分析上下文，支持继承/实现/设计模式判断 |
 | hx-impact-analysis | 0.4.0 | hx-impact-analysis/v0.4.0 | 2026-12-09 | 报告精简：关键差异、风险依赖、主链路图、问题清单；diff 模式同步精简 |
+| hx-java-decompile | 0.6.0 | - | 2026-12-14 | `--with-deps` 改为标准 Maven 布局（src/main/java、src/main/resources） |
+| hx-java-decompile | 0.6.1 | - | 2026-12-14 | 修复中文被转义为 `\uXXXX`，CFR 关闭 hideutf 并指定 UTF-8 输出 |
+| hx-java-decompile | 0.7.0 | - | 2026-12-14 | 新增 `--simplify`，简化 CFR 的 `blockN` 标签块（仅 Python 版） |
+| hx-java-decompile | 0.7.1 | - | 2026-12-14 | `--simplify` 同时去掉多余花括号并修正缩进，按变量作用域判断是否保留 `{ }` |
+| hx-java-decompile | 0.8.0 | - | 2026-12-14 | 新增 `--repo-dir`，多工程共享依赖仓库，已存在构件自动复用 |
+| hx-java-decompile | 0.9.0 | - | 2026-12-14 | 默认共享依赖仓库（输出目录同级 repo/），pom 仓库地址改为相对路径 |
 | hx-gateway-analysis | 0.1.0 | - | 2026-12-22 | 首版：Spring Cloud Gateway 网关分析，过滤器链 order 顺序表、阻塞与响应式风险、鉴权限流灰度改造 |
 | hx-gateway-analysis | 0.1.1 | - | 2026-12-22 | 新增「跨模块追一跳」规则：过滤器内的服务类封装调用必须追进实现，避免漏判阻塞 |
 | hx-architecture-analysis | 0.1.0 | - | 2026-12-22 | 首版：由 java-architecture-analyzer 移植并内网化（去平台绑定、仅手写 SVG、rg/grep 双备份），四阶段架构分析 |

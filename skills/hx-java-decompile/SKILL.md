@@ -1,7 +1,7 @@
 ---
 name: hx-java-decompile
 description: 离线反编译 jar/war/aar/class，输出可读 Java 源码、类清单、包结构和入口候选；支持变量改名和可选的大模型辅助命名。用户说反编译 jar、看 jar 源码、分析三方 SDK 或遗留包时使用。
-version: 0.5.1
+version: 0.9.0
 schema_version: "1.0"
 template_version: 0.2.0
 runtime: python3
@@ -71,8 +71,14 @@ python3.12 scripts/decompile.py app.jar -o decompile-output --with-deps
 python3.12 scripts/decompile.py app.jar -o decompile-output --with-deps --decompile-deps spring-core,mybatis
 # 生成工程后编译，并自动修复泛型擦除导致的可安全修复错误
 python3.12 scripts/decompile.py app.jar -o decompile-output --fix-compile
+# 依赖仓库默认放在输出目录同级的 repo/，多个工程自动共享；需要换位置时：
+python3.12 scripts/decompile.py app.jar -o decompile-output --with-deps --repo-dir /data/m2-repo
 # 只看修复计划，不改源码
 python3.12 scripts/decompile.py app.jar -o decompile-output --fix-dry-run
+# 简化 CFR 的 blockN 标签块（只处理安全模式）
+python3.12 scripts/decompile.py app.jar -o decompile-output --readable --simplify
+# 只统计可简化项，不修改源码
+python3.12 scripts/decompile.py app.jar -o decompile-output --simplify-dry-run
 # 无 Python 环境：纯 Shell 一键反编译（同样支持 --with-deps / --fix-compile）
 bash scripts/decompile.sh app.jar decompile-output --fix-compile
 ```
@@ -84,16 +90,18 @@ decompile-output/
   INDEX.md               # 类数、字节码版本、Main-Class、入口候选、顶层包、混淆提示
   decompile.json         # 结构化元数据，含 fat jar/多版本/签名/内嵌 jar/警告/可读性统计
   classes.txt            # 全部类路径清单
-  sources/               # CFR 还原的 Java 源码
+  sources/               # CFR 还原的 Java 源码（未生成工程时）
   sources-readable/      # 使用 --readable 时唯一保留的源码目录，sources/ 会被清理
+  src/main/java/         # --with-deps 生成工程后的源码目录（标准 Maven 布局）
+  src/main/resources/    # --with-deps 生成工程后的资源目录
   sources-deps/          # --decompile-deps 按需还原的依赖源码
   readable-report.json   # 每个文件改了哪些名字、校验结果、回滚原因
   dependencies.json      # Python 版依赖坐标、来源和统计
   dependencies.tsv       # Shell 版依赖坐标、来源
   pom.xml                # --with-deps 生成的可编译 Maven 工程
   compile-fixes.json     # --fix-compile 的修复记录、剩余错误和风险级别
-  local-repo/            # 依赖的本地 Maven 仓库
-  resources/             # 从业务目录复制出的非 class 资源
+  simplify-report.json   # --simplify 的标签块简化记录（改写/跳过数量与明细）
+  local-repo/            # 仅 --repo-dir 指到工程内时的依赖仓库；默认在输出目录同级 repo/
   install-to-m2.sh       # 可选：把依赖装进 ~/.m2
   llm-request.json       # --llm-export 生成
   .rename-cache.json     # 模型改名映射缓存，重复分析复用
@@ -107,11 +115,32 @@ decompile-output/
 
 1. 扫描 `BOOT-INF/lib`、`WEB-INF/lib` 下的依赖 jar；
 2. 优先读 `META-INF/maven/**/pom.properties` 获取准确坐标，缺失时退回 manifest，再退回文件名，并在 `dependencies.json` 标记来源；
-3. 把依赖按 Maven 本地仓库布局写入 `local-repo/`，在输出根目录生成 `pom.xml`，来源目录固定为 `sources/` 或 `sources-readable/`；
+3. 把依赖按 Maven 本地仓库布局写入输出目录同级的 `repo/`（可用 `--repo-dir` 改位置），在输出根目录生成 `pom.xml`，源码落到标准目录 `src/main/java/`；
 4. 反编译时把依赖拼成 `--extraclasspath`，提升继承、泛型相关代码的还原质量；
-5. 复制业务目录下的非 class 文件到 `resources/`；
+5. 复制业务目录下的非 class 文件到 `src/main/resources/`；
 6. 清理源码中的 Lombok import 和 `@Generated`（反编译代码已包含生成后的方法，保留注解反而编译冲突）；
 7. 生成 `install-to-m2.sh`，可选把依赖装进 `~/.m2`。
+
+### 依赖仓库位置（默认共享）
+
+默认不再在每个工程里放一份 `local-repo/`，而是把依赖仓库放到**输出目录同级**的 `repo/`，多个反编译工程自动共用：
+
+```text
+work/
+  repo/          # 依赖仓库，多工程共用，只存一份
+  out-a/         # 第一次反编译：新增 58 个
+  out-b/         # 第二次反编译：复用 58 个
+```
+
+- `pom.xml` 中写成相对路径 `file://${project.basedir}/../repo`，只依赖 pom 与仓库的相对位置，工作目录/用户名/盘符变化都不影响解析；
+- 同坐标 jar 已存在且大小一致时直接复用，输出打印「新增 X 个，复用 Y 个」；
+- 拷贝工程到内网时，把 `repo/` 与工程目录按原相对位置一起拷贝即可，无需改 pom；
+- `decompile.json` 的 `repo` 字段记录 `path`/`url`/`external`/`added`/`reused`；
+- 想放别处用 `--repo-dir DIR`：传相对路径按 cwd 解析，传绝对路径时 pom 写绝对 `file:` URI；
+- 想回到工程自包含，用 `--repo-dir <输出目录>/local-repo`，pom 会写成 `file://${project.basedir}/local-repo`；
+- Shell 版规则一致（默认同样使用 `输出目录/../repo`）。
+
+注意：默认会在输出目录的父目录创建 `repo/`，如果输出目录本身放在 `/tmp` 之类位置，仓库也会落在那里；清理时要连同 `repo/` 一起处理。
 
 编译：
 
@@ -142,10 +171,44 @@ mvn -o compile              # 仅当依赖已通过 install-to-m2.sh 装入 ~/.m
 - 每处改动写入 `compile-fixes.json`，包含文件、行号、原代码、新代码和风险级别；
 - 修完重新编译；如果错误数增加，自动全部回滚；
 - `cannot find symbol`、原始类型导致的 lambda 推断错误不在白名单，保留为 `unresolved`，需人工处理；
+- 典型例子：`DiagnosticCollector diagnostics = new DiagnosticCollector();` 是原始类型，后续 `d.getKind()` 会被推断成 `Object` 并连续报错，补成 `DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();` 即可；
 - `--fix-dry-run` 只输出计划，不改源码；
 - 所有改动只涉及类型标注和泛型转型，不改变语句结构和运行时行为。
 
 Shell 版提供相同的 `--fix-compile` / `--fix-dry-run`，规则与 Python 版一致，修复记录为 `compile-fixes.tsv`（制表符分隔），错误数增加时同样整批回滚。两版规则需同步维护。
+
+### 已知限制：CFR 丢失 try/finally
+
+CFR 可能把 `try/finally` 还原成带 `blockN:` 标签的普通代码块，日志会出现 `Removed try catching itself - possible behaviour change`。表现是：
+
+- `未报告的异常错误 java.io.IOException；必须对其进行捕获或声明`（`Files.writeString`、`getInputStream`、`InputStream.close` 等）
+- 调用方同时报 `java.lang.Exception` 未处理
+
+这类问题不在 `--fix-compile` 的白名单里，需要人工处理：
+
+1. 给抛出异常的方法补 `throws Exception`，或
+2. 在调用处补 `try/catch`，按原逻辑返回业务错误，
+3. 注意 `--readable` 改名可能改变 `blockN` 内的局部变量名，修复前先确认变量含义。
+
+重新反编译会覆盖手工修复，建议把补丁点记录到单独文件，或在修复完成后以该工程为准继续分析。
+
+### blockN 标签块简化（`--simplify`）
+
+CFR 无法还原 `try/finally` 时会生成 `blockN: { ... break blockN; ... }`，可读性差。`--simplify` 只做两种可证明等价的重写：
+
+1. 纯标签块（块内没有 `break blockN`）：去掉标签；没有变量作用域风险时连多余的花括号一起去掉并整体左移缩进；
+2. 顶层单个 `if (cond) break blockN;` 守卫：反转为 `if (!cond) { 剩余代码 }`，同样去掉外层多余花括号。
+
+块内声明了局部变量时不会无条件保留花括号：只有当前置声明与其他代码同名、去掉后会重复定义，才保留一对 `{ }` 维持原作用域。
+
+以下情况一律跳过并计入 `skipped`，不改动源码：
+
+- 存在多个 `break`；
+- `break` 位于 `try`、`if`、循环等嵌套结构内（改写会破坏 `try/catch` 配对）；
+- 无法匹配守卫格式的其他跳转；
+- 块内出现文本块（`"""`），避免调整缩进时改动字符串内容。
+
+建议先 `--simplify-dry-run` 看统计，再执行 `--simplify`；结果写入 `simplify-report.json`。该能力目前仅 Python 版提供，Shell 版保留原始标签块。
 
 ## 无 Python 环境（纯 Shell）
 
@@ -162,7 +225,7 @@ bash scripts/decompile.sh app.jar [输出目录] --java /path/to/java --cfr /pat
 - 产出：`INDEX.md`、`classes.txt`、`entry-candidates.txt`、`sources/`、`decompile.log`；
 - fat jar / war / aar 处理与 Python 版一致：只反编译业务类，统计内嵌依赖 jar；
 - 支持单个 `.class`、含空格的路径；
-- `--with-deps` 同样生成根目录 `pom.xml`、`local-repo/`、`resources/`、`install-to-m2.sh`，并清理 Lombok；
+- `--with-deps` 生成标准 Maven 布局：`src/main/java/`、`src/main/resources/`、根目录 `pom.xml`、`local-repo/`、`install-to-m2.sh`，并清理 Lombok；
 - 默认清理 `unpacked/`，需要时加 `--keep-unpacked`；
 - 支持 `--with-deps`（依赖解析、`pom.xml`、`local-repo`、资源复制、Lombok 清理）和 `--fix-compile`（同样的四类编译修复规则，报告为 `compile-fixes.tsv`）；
 - 不支持 `--readable`、LLM 导出/导入和护栏校验，需要这些能力时改用 Python 版。
@@ -211,7 +274,7 @@ python3.12 scripts/decompile.py app.jar -o out --readable --llm-import out/llm-m
 
 ### 2. 定位入口和关键类
 
-- `Main-Class` 是启动类，直接从 `sources/`（或 `sources-readable/`）里读；
+- `Main-Class` 是启动类，直接从 `sources/`（生成工程后为 `src/main/java/`，或 `sources-readable/`）里读；
 - 服务端包没有 Main-Class 时，从配置文件和框架注解入手：`@RestController`、`@RequestMapping`、`@Service`、`@Configuration`；
 - 从字符串常量切入最有效：`grep -rn "http" sources/ | head`、`grep -rn "decrypt\|encrypt\|sign" sources/`；
 - 需要看某个方法真实调用时，用 `javap` 对 `unpacked/` 下的 class 交叉验证：

@@ -18,6 +18,11 @@ FIX_RAN=0
 FIX_BEFORE=0
 FIX_AFTER=0
 FIX_APPLIED=0
+REPO_DIR=""
+REPO_PATH=""
+REPO_SHARED=0
+REPO_ADDED=0
+REPO_REUSED=0
 JAVA_BIN="${JAVA_HOME:+$JAVA_HOME/bin/java}"
 if [ -z "$JAVA_BIN" ]; then
   JAVA_BIN="java"
@@ -35,6 +40,7 @@ usage() {
   --java PATH      java 可执行文件
   --cfr PATH       cfr.jar 路径
   --with-deps      解析内嵌依赖，生成 pom.xml、local-repo 和 resources
+  --repo-dir DIR   依赖仓库目录，默认输出目录同级 repo/（多工程共享，pom 用相对路径）
   --fix-compile    生成工程后编译，并修复泛型擦除导致的可安全修复错误（隐含 --with-deps）
   --fix-dry-run    只输出修复计划，不修改源码
   --keep-unpacked  保留 unpacked 解包目录
@@ -345,6 +351,12 @@ while [ $# -gt 0 ]; do
       WITH_DEPS=1
       shift
       ;;
+    --repo-dir)
+      [ $# -ge 2 ] || fail "--repo-dir 缺少参数"
+      REPO_DIR="$2"
+      WITH_DEPS=1
+      shift 2
+      ;;
     --fix-compile)
       FIX_COMPILE=1
       WITH_DEPS=1
@@ -578,6 +590,8 @@ if [ "$LIST_ONLY" -eq 0 ] && [ "$CLASS_COUNT" -gt 0 ]; then
     "$JAVA_BIN" -jar "$CFR_JAR" "$CFR_INPUT" \
       --outputdir "$SOURCES" \
       --silent true \
+      --hideutf false \
+      --outputencoding UTF-8 \
       --comments false \
       --usenametable true \
       --collectioniter true \
@@ -592,6 +606,8 @@ if [ "$LIST_ONLY" -eq 0 ] && [ "$CLASS_COUNT" -gt 0 ]; then
     "$JAVA_BIN" -jar "$CFR_JAR" "$CFR_INPUT" \
       --outputdir "$SOURCES" \
       --silent true \
+      --hideutf false \
+      --outputencoding UTF-8 \
       --comments false \
       --usenametable true \
       --collectioniter true \
@@ -618,12 +634,37 @@ LOMBOK_COUNT=0
 RESOURCE_COUNT=0
 if [ "$WITH_DEPS" -eq 1 ]; then
   DEP_COUNT=$(wc -l < "$DEP_FILE" | tr -d ' ')
-  REPO="$OUT/local-repo"
+  if [ -n "$REPO_DIR" ]; then
+    mkdir -p "$REPO_DIR"
+    REPO_PATH=$(cd "$REPO_DIR" && pwd)
+    REPO_URL="file://$REPO_PATH"
+    REPO_PREFIX="$REPO_PATH"
+  else
+    mkdir -p "$OUT/../repo"
+    REPO_PATH="$(cd "$OUT/.." && pwd)/repo"
+    REPO_URL='file://${project.basedir}/../repo'
+    REPO_PREFIX="../repo"
+  fi
+  if [ "$REPO_PATH" = "$(cd "$OUT" && pwd)/local-repo" ]; then
+    REPO_SHARED=0
+  else
+    REPO_SHARED=1
+  fi
+  REPO="$REPO_PATH"
   mkdir -p "$REPO"
   while IFS="$(printf '\t')" read -r jar group artifact version origin; do
     target="$REPO/$(printf '%s' "$group" | tr '.' '/')/$artifact/$version"
     mkdir -p "$target"
-    cp "$jar" "$target/$artifact-$version.jar"
+    repo_jar="$target/$artifact-$version.jar"
+    if [ -f "$repo_jar" ] && [ "$(wc -c < "$repo_jar")" = "$(wc -c < "$jar")" ]; then
+      REPO_REUSED=$((REPO_REUSED + 1))
+    else
+      cp "$jar" "$repo_jar"
+      REPO_ADDED=$((REPO_ADDED + 1))
+    fi
+    if [ -f "$target/$artifact-$version.pom" ]; then
+      continue
+    fi
     {
       echo '<?xml version="1.0" encoding="UTF-8"?>'
       echo '<project xmlns="http://maven.apache.org/POM/4.0.0">'
@@ -655,7 +696,7 @@ if [ "$WITH_DEPS" -eq 1 ]; then
     echo '  <repositories>'
     echo '    <repository>'
     echo '      <id>local-deps</id>'
-    echo '      <url>file://${project.basedir}/local-repo</url>'
+    echo "      <url>$REPO_URL</url>"
     echo '    </repository>'
     echo '  </repositories>'
     if [ "$DEP_COUNT" -gt 0 ]; then
@@ -669,14 +710,6 @@ if [ "$WITH_DEPS" -eq 1 ]; then
       done < "$DEP_FILE"
       echo '  </dependencies>'
     fi
-    echo '  <build>'
-    echo '    <sourceDirectory>sources</sourceDirectory>'
-    echo '    <resources>'
-    echo '      <resource>'
-    echo '        <directory>resources</directory>'
-    echo '      </resource>'
-    echo '    </resources>'
-    echo '  </build>'
     echo '</project>'
   } > "$POM_PATH"
 
@@ -686,7 +719,7 @@ if [ "$WITH_DEPS" -eq 1 ]; then
     echo 'set -eu'
     echo ''
     while IFS="$(printf '\t')" read -r jar group artifact version origin; do
-      echo "mvn install:install-file -Dfile=\"local-repo/$(printf '%s' "$group" | tr '.' '/')/$artifact/$version/$artifact-$version.jar\" -DgroupId=$group -DartifactId=$artifact -Dversion=$version -Dpackaging=jar -DgeneratePom=true"
+      echo "mvn install:install-file -Dfile=\"$REPO_PREFIX/$(printf '%s' "$group" | tr '.' '/')/$artifact/$version/$artifact-$version.jar\" -DgroupId=$group -DartifactId=$artifact -Dversion=$version -Dpackaging=jar -DgeneratePom=true"
     done < "$DEP_FILE"
     echo ''
     echo 'echo "本地依赖安装完成"'
@@ -694,18 +727,24 @@ if [ "$WITH_DEPS" -eq 1 ]; then
   chmod +x "$OUT/install-to-m2.sh"
 
   if [ -d "$SRC" ] && [ "$FORM" != "aar" ] && [ "$FORM" != "单个 class" ]; then
-    mkdir -p "$OUT/resources"
+    mkdir -p "$OUT/src/main/resources"
     if command -v rsync >/dev/null 2>&1; then
       rsync -a \
         --exclude '*.class' --exclude 'META-INF/MANIFEST.MF' \
         --exclude '*.SF' --exclude '*.RSA' --exclude '*.DSA' \
-        "$SRC/" "$OUT/resources/"
-      RESOURCE_COUNT=$(find "$OUT/resources" -type f | wc -l | tr -d ' ')
+        "$SRC/" "$OUT/src/main/resources/"
+      RESOURCE_COUNT=$(find "$OUT/src/main/resources" -type f | wc -l | tr -d ' ')
     else
       echo "警告：没有 rsync，跳过资源复制" >&2
     fi
   fi
   LOMBOK_COUNT=$(strip_lombok_tree "$SOURCES")
+  if [ -d "$SOURCES" ] && [ "$SOURCES" != "$OUT/src/main/java" ]; then
+    mkdir -p "$OUT/src/main"
+    rm -rf "$OUT/src/main/java"
+    mv "$SOURCES" "$OUT/src/main/java"
+    SOURCES="$OUT/src/main/java"
+  fi
 fi
 
 if [ "$FIX_COMPILE" -eq 1 ] || [ "$FIX_DRY_RUN" -eq 1 ]; then
@@ -735,7 +774,11 @@ INDEX="$OUT/INDEX.md"
   echo "- 内嵌依赖 jar：$LIB_COUNT"
   echo "- 混淆提示：$OBFUSCATION"
   if [ -n "$POM_PATH" ]; then
-    echo "- Maven 工程：pom.xml（$DEP_COUNT 个依赖，本地仓库 local-repo/，资源 $RESOURCE_COUNT 个）"
+    if [ "$REPO_SHARED" -eq 1 ]; then
+      echo "- Maven 工程：pom.xml（$DEP_COUNT 个依赖，共享仓库 ${REPO_PATH}，资源 $RESOURCE_COUNT 个）"
+    else
+      echo "- Maven 工程：pom.xml（$DEP_COUNT 个依赖，本地仓库 local-repo/，资源 $RESOURCE_COUNT 个）"
+    fi
   fi
   if [ "$FIX_RAN" -eq 1 ]; then
     if [ "$FIX_DRY_RUN" -eq 1 ]; then
@@ -777,6 +820,9 @@ if [ "$LIST_ONLY" -eq 0 ] && [ "$JAVA_COUNT" -gt 0 ]; then
 fi
 if [ -n "$POM_PATH" ]; then
   echo "Maven 工程：${POM_PATH}（依赖 ${DEP_COUNT} 个，资源 ${RESOURCE_COUNT} 个，Lombok 清理 ${LOMBOK_COUNT} 个文件）"
+  if [ "$REPO_SHARED" -eq 1 ]; then
+    echo "依赖仓库：${REPO_PATH}（新增 ${REPO_ADDED} 个，复用 ${REPO_REUSED} 个）"
+  fi
 fi
 if [ "$FIX_RAN" -eq 1 ]; then
   if [ "$FIX_DRY_RUN" -eq 1 ]; then

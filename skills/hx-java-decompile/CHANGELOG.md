@@ -1,5 +1,50 @@
 # hx-java-decompile 变更记录
 
+## 0.9.0 - 2026-12-14
+
+- 默认改为共享依赖仓库：仓库落在输出目录同级的 `repo/`，多个反编译工程自动共用，工程内不再生成 `local-repo/`；
+- `pom.xml` 的 `<repository>` 默认写成相对路径 `file://${project.basedir}/../repo`，跨工作目录、换机器只要保持相对位置即可解析；
+- `--repo-dir DIR` 仍可覆盖仓库位置：相对路径按 cwd 解析后写相对引用，绝对路径仍写绝对 `file:` URI；
+- 需要工程自包含时传 `--repo-dir <输出目录>/local-repo`，pom 自动回退为 `${project.basedir}/local-repo`；
+- `decompile.json` 的 `repo` 字段增加 `url`；Python 版与 Shell 版行为一致。
+
+## 0.8.0 - 2026-12-14
+
+- 新增 `--repo-dir DIR`：把依赖仓库固定到指定目录，多个反编译工程共享同一份依赖，避免每个工程都复制 50MB+ 的 jar；
+- 共享仓库中已存在且大小一致的构件直接复用，不重复复制，输出打印「新增 X 个，复用 Y 个」；
+- 使用共享仓库时工程内不再生成 `local-repo/`，`pom.xml` 的 `<repository>` 改为该目录的绝对 `file:` URI，`mvn -o` 仍可离线编译；
+- `decompile.json` 增加 `repo` 字段（`path`/`external`/`added`/`reused`），`INDEX.md` 标注仓库位置；
+- Python 版与 Shell 版行为一致。
+
+## 0.7.1 - 2026-12-14
+
+- `--simplify` 去掉标签后同步清理多余的花括号，并按缩进层级整体左移，不再留下 `{ ... }` 冗余块；
+- 花括号是否保留改为按变量作用域判断：只有块内声明与其他代码同名、去掉后会重复定义时才保留 `{ }`；
+- 块内出现文本块（`"""`）时跳过改写，避免调整缩进改动字符串内容；
+- 补充单测覆盖去花括号、同名冲突保留花括号、守卫改写后的缩进。
+
+## 0.7.0 - 2026-12-14
+
+- 新增 `--simplify` / `--simplify-dry-run`：简化 CFR 生成的 `blockN` 标签块；
+- 只处理两种等价结构：纯标签块去标签、顶层单个 `if (cond) break blockN;` 反转为 `if (!cond)`；
+- 嵌套在 `try`/`if`/循环内的 `break`、多 `break` 场景自动跳过，避免破坏 `try/catch` 配对；
+- 统计与明细写入 `simplify-report.json`；Shell 版暂不支持该参数。
+
+## 0.6.1 - 2026-12-14
+
+- 修复反编译后中文变成 `\u6d4b` 转义的问题：CFR 增加 `--hideutf false`，并显式指定 `--outputencoding UTF-8`；
+- Python 版与 Shell 版同步修改，`--decompile-deps` 的依赖反编译同样生效；
+- 已有输出需要重新反编译才能恢复中文；
+- 补充已知限制：CFR 可能丢失 `try/finally` 并产生未捕获 `IOException`，需人工补 `throws` 或 `try/catch`，详见 SKILL.md。
+
+## 0.6.0 - 2026-12-14
+
+- `--with-deps` 改为标准 Maven 布局：源码输出到 `src/main/java/`，资源输出到 `src/main/resources/`，`pom.xml` 不再覆盖 `sourceDirectory` 和 `resources`；
+- `--readable` 与 `--with-deps` 同时使用时，改名后的源码直接落到 `src/main/java/`，不再保留 `sources-readable/`；
+- `--fix-compile` 的修复目录同步改为 `src/main/java/`；
+- Python 版与 Shell 版行为保持一致；
+- 兼容性说明：生成工程后不再存在 `sources/`、`resources/` 目录，读取脚本请改用 `src/main/java/`、`src/main/resources/`。
+
 ## 0.5.1 - 2026-12-11
 
 - Shell 版新增 `--fix-compile` / `--fix-dry-run`，支持与 Python 版相同的四类编译修复规则；

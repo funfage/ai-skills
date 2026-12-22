@@ -17,7 +17,7 @@ from pathlib import Path
 
 from compile_fix import fix_compile, write_report
 
-SKILL_VERSION = "0.5.1"
+SKILL_VERSION = "0.9.0"
 SKILL_DIR = Path(__file__).resolve().parent.parent
 ARCHIVE_SUFFIXES = {".jar", ".war", ".ear", ".aar", ".zip"}
 OBFUSCATED_NAME = re.compile(r"^[A-Za-z]{1,2}(\$\d+)?$")
@@ -203,6 +203,10 @@ def cfr_command(
         str(sources_dir),
         "--silent",
         "true",
+        "--hideutf",
+        "false",
+        "--outputencoding",
+        "UTF-8",
         "--usenametable",
         "true",
         "--collectioniter",
@@ -378,8 +382,9 @@ def copy_resources(class_root: Path, target: Path) -> int:
     return count
 
 
-def write_local_repo(project_dir: Path, dependencies: list[dict]) -> None:
-    repo = project_dir / "local-repo"
+def write_local_repo(repo: Path, dependencies: list[dict]) -> dict:
+    """按 Maven 布局写入依赖仓库；已存在的同坐标构件直接复用，避免重复占用磁盘。"""
+    added = reused = 0
     for dependency in dependencies:
         target = (
             repo
@@ -389,7 +394,16 @@ def write_local_repo(project_dir: Path, dependencies: list[dict]) -> None:
         )
         target.mkdir(parents=True, exist_ok=True)
         jar_name = f"{dependency['artifactId']}-{dependency['version']}.jar"
-        shutil.copy2(dependency["path"], target / jar_name)
+        jar_path = target / jar_name
+        source = dependency["path"]
+        if jar_path.is_file() and jar_path.stat().st_size == source.stat().st_size:
+            reused += 1
+        else:
+            shutil.copy2(source, jar_path)
+            added += 1
+        pom_path = target / f"{dependency['artifactId']}-{dependency['version']}.pom"
+        if pom_path.is_file():
+            continue
         pom = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             '<project xmlns="http://maven.apache.org/POM/4.0.0">\n'
@@ -400,16 +414,27 @@ def write_local_repo(project_dir: Path, dependencies: list[dict]) -> None:
             "  <packaging>jar</packaging>\n"
             "</project>\n"
         )
-        (target / f"{dependency['artifactId']}-{dependency['version']}.pom").write_text(
-            pom, encoding="utf-8"
-        )
+        pom_path.write_text(pom, encoding="utf-8")
+    return {"added": added, "reused": reused}
+
+
+BASEDIR_URL_PREFIX = "file://${project.basedir}/"
+
+
+def relative_repo_url(repo: Path, out_dir: Path) -> str:
+    """把仓库目录写成相对 pom 位置的 file: URL：跨机器只要保持相对位置就能识别。"""
+    try:
+        rel = Path(os.path.relpath(repo, out_dir.resolve()))
+    except ValueError:
+        return repo.as_uri()
+    return BASEDIR_URL_PREFIX + rel.as_posix()
 
 
 def project_pom(
     artifact: str,
     release: int,
     dependencies: list[dict],
-    source_directory: str,
+    repo_url: str = "file://${project.basedir}/local-repo",
 ) -> str:
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -428,7 +453,7 @@ def project_pom(
         "  <repositories>",
         "    <repository>",
         "      <id>local-deps</id>",
-        "      <url>file://${project.basedir}/local-repo</url>",
+        f"      <url>{repo_url}</url>",
         "    </repository>",
         "  </repositories>",
     ]
@@ -444,24 +469,16 @@ def project_pom(
             ]
         lines.append("  </dependencies>")
     lines += [
-        "  <build>",
-        f"    <sourceDirectory>{source_directory}</sourceDirectory>",
-        "    <resources>",
-        "      <resource>",
-        "        <directory>resources</directory>",
-        "      </resource>",
-        "    </resources>",
-        "  </build>",
         "</project>",
         "",
     ]
     return "\n".join(lines)
 
 
-def install_script(dependencies: list[dict]) -> str:
+def install_script(dependencies: list[dict], repo_prefix: str = "local-repo") -> str:
     lines = ["#!/usr/bin/env bash", "# 可选：把依赖安装到本机 ~/.m2，方便 IDE 直接识别", "set -eu", ""]
     for dependency in dependencies:
-        jar = f"local-repo/{dependency['groupId'].replace('.', '/')}/{dependency['artifactId']}/{dependency['version']}/{dependency['artifactId']}-{dependency['version']}.jar"
+        jar = f"{repo_prefix}/{dependency['groupId'].replace('.', '/')}/{dependency['artifactId']}/{dependency['version']}/{dependency['artifactId']}-{dependency['version']}.jar"
         lines.append(
             "mvn install:install-file "
             f"-Dfile=\"{jar}\" "
@@ -518,21 +535,41 @@ def generate_project(
     dependencies: list[dict],
     source_root: Path,
     artifact: str,
+    repo_dir: Path | None = None,
 ) -> dict:
     unique = unique_dependencies(dependencies)
-    write_local_repo(out_dir, unique)
-    lombok = strip_lombok_in_tree(source_root)
-    source_directory = (
-        source_root.relative_to(out_dir).as_posix() if out_dir in source_root.parents else str(source_root)
+    default_repo = (out_dir / "local-repo").resolve()
+    explicit = repo_dir is not None
+    repo = repo_dir.resolve() if explicit else (out_dir.parent / "repo").resolve()
+    external = repo != default_repo
+    repo_stats = write_local_repo(repo, unique)
+    if not external:
+        repo_url = "file://${project.basedir}/local-repo"
+    elif explicit:
+        repo_url = repo.as_uri()
+    else:
+        repo_url = relative_repo_url(repo, out_dir)
+    prefix = (
+        repo_url[len(BASEDIR_URL_PREFIX) :]
+        if repo_url.startswith(BASEDIR_URL_PREFIX)
+        else str(repo)
     )
-    pom = project_pom(artifact, java_release(class_root), unique, source_directory)
+    target_source = out_dir / "src" / "main" / "java"
+    if source_root != target_source:
+        target_source.parent.mkdir(parents=True, exist_ok=True)
+        if target_source.exists():
+            shutil.rmtree(target_source)
+        shutil.move(str(source_root), str(target_source))
+        source_root = target_source
+    lombok = strip_lombok_in_tree(source_root)
+    pom = project_pom(artifact, java_release(class_root), unique, repo_url)
     (out_dir / "pom.xml").write_text(pom, encoding="utf-8")
     script = out_dir / "install-to-m2.sh"
-    script.write_text(install_script(unique), encoding="utf-8")
+    script.write_text(install_script(unique, prefix), encoding="utf-8")
     script.chmod(0o755)
     resource_count = 0
     if class_root is not None and class_root.is_dir():
-        resource_count = copy_resources(class_root, out_dir / "resources")
+        resource_count = copy_resources(class_root, out_dir / "src" / "main" / "resources")
     return {
         "project_dir": out_dir,
         "pom": out_dir / "pom.xml",
@@ -541,6 +578,13 @@ def generate_project(
         "resource_count": resource_count,
         "lombok_stripped": lombok["lombok_stripped"],
         "residual_lombok": lombok["residual_lombok"],
+        "repo": {
+            "path": str(repo),
+            "url": repo_url,
+            "external": external,
+            "added": repo_stats["added"],
+            "reused": repo_stats["reused"],
+        },
     }
 
 
@@ -611,10 +655,15 @@ def write_index(path: Path, info: dict, meta: dict) -> None:
         "## 产物",
         "",
     ]
-    if meta.get("source_root") == "sources-readable":
+    if meta.get("project"):
+        lines.append("- `src/main/java/`：反编译源码（标准 Maven 布局）")
+        lines.append("- `src/main/resources/`：业务资源文件")
+    elif meta.get("source_root") == "sources-readable":
         lines.append("- `sources-readable/`：可读源码（原始 sources 已清理）")
     else:
         lines.append("- `sources/`：CFR 还原的 Java 源码")
+    if meta.get("simplify"):
+        lines.append("- `simplify-report.json`：blockN 标签块简化记录")
     if meta.get("unpacked", "-") != "-":
         lines.append(f"- `{meta['unpacked']}/`：解包内容，可用于 `javap` 交叉验证")
     lines += [
@@ -623,9 +672,15 @@ def write_index(path: Path, info: dict, meta: dict) -> None:
         "- `cfr.log`：CFR 执行日志",
     ]
     if meta.get("project"):
+        repo = meta.get("repo") or {}
+        repo_desc = (
+            f"共享仓库 `{repo['path']}`"
+            if repo.get("external")
+            else "依赖在 `local-repo/`"
+        )
         lines.append(
             f"- `pom.xml`：可编译 Maven 工程（{meta.get('dependency_count', 0)} 个依赖，"
-            "依赖在 `local-repo/`，资源在 `resources/`）"
+            f"标准布局 `src/main/java`、`src/main/resources`，{repo_desc}）"
         )
         lines.append("- `dependencies.json`：依赖坐标与来源（pom.properties / manifest / 文件名推断）")
     if meta.get("decompiled_deps"):
@@ -649,10 +704,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--list-only", action="store_true", help="只解包并生成索引，不做反编译")
     parser.add_argument("--max-packages", type=int, default=15, help="索引中展示的顶层包数量，默认 15")
     parser.add_argument("--readable", action="store_true", help="额外产出 sources-readable/：规则改名并做护栏校验")
+    parser.add_argument("--simplify", action="store_true", help="简化 CFR 生成的 blockN 标签块（只处理安全模式）")
+    parser.add_argument("--simplify-dry-run", action="store_true", help="只统计可简化的标签块，不修改源码")
     parser.add_argument("--keep-comments", action="store_true", help="保留 CFR 行号注释")
     parser.add_argument("--llm-export", default=None, help="导出 LLM 改名请求包，如 out/llm-request.json")
     parser.add_argument("--llm-import", default=None, help="导入 LLM 改名映射，支持单个 JSON 或多个 JSON 所在目录")
     parser.add_argument("--with-deps", action="store_true", help="解析内嵌依赖并生成可编译 Maven 工程（pom、本地仓库、资源）")
+    parser.add_argument(
+        "--repo-dir",
+        default=None,
+        help="依赖仓库目录，默认放在输出目录同级的 repo/（多工程共享，pom 用相对路径引用）；"
+        "传绝对路径则 pom 写绝对路径，传工程内 local-repo 则回到工程自包含模式",
+    )
     parser.add_argument(
         "--decompile-deps",
         default=None,
@@ -671,7 +734,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
-    if args.fix_compile or args.fix_dry_run:
+    if args.fix_compile or args.fix_dry_run or args.repo_dir:
         args.with_deps = True
     input_path = Path(args.input).expanduser().resolve()
     if not input_path.is_file():
@@ -818,6 +881,22 @@ def main() -> int:
             export_path=Path(args.llm_export).expanduser() if args.llm_export else None,
         )
 
+    simplify_report = None
+    if java_count > 0 and (args.simplify or args.simplify_dry_run):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import simplify
+
+        simplify_root = (
+            out_dir / "sources-readable"
+            if (out_dir / "sources-readable").is_dir()
+            else out_dir / "sources"
+        )
+        simplify_report = simplify.process(
+            simplify_root,
+            dry_run=args.simplify_dry_run,
+            report_path=out_dir / "simplify-report.json",
+        )
+
     project_result = None
     fix_result = None
     if args.with_deps:
@@ -849,6 +928,7 @@ def main() -> int:
                 dependency_infos,
                 source_root,
                 sanitize_coord(input_path.stem) or "app",
+                repo_dir=Path(args.repo_dir).expanduser() if args.repo_dir else None,
             )
             if project_result["residual_lombok"]:
                 warnings.append(
@@ -900,7 +980,9 @@ def main() -> int:
                 }
             )
 
-    if args.readable and (out_dir / "sources-readable").is_dir() and (out_dir / "sources").is_dir():
+    if args.readable and (out_dir / "sources").is_dir() and (
+        (out_dir / "src" / "main" / "java").is_dir() or (out_dir / "sources-readable").is_dir()
+    ):
         shutil.rmtree(out_dir / "sources")
 
     if not args.keep_unpacked:
@@ -923,14 +1005,20 @@ def main() -> int:
         "unpacked": unpacked_name,
         "decompile_scope": decompile_scope,
         "source_root": (
-            "sources-readable"
-            if args.readable and (out_dir / "sources-readable").is_dir()
-            else "sources"
+            "src/main/java"
+            if project_result
+            else (
+                "sources-readable"
+                if args.readable and (out_dir / "sources-readable").is_dir()
+                else "sources"
+            )
         ),
         "dependencies": dependency_stats,
         "dependency_count": dependency_stats["resolved"] if args.with_deps else None,
         "project": str(project_result["project_dir"]) if project_result else "",
+        "repo": project_result["repo"] if project_result else None,
         "resources_copied": project_result["resource_count"] if project_result else 0,
+        "simplify": simplify_report,
         "decompiled_deps": decompiled_deps,
         "compile_fix": (
             {
@@ -970,22 +1058,38 @@ def main() -> int:
             print(f"提示：{warning}")
         print(f"索引：{out_dir / 'INDEX.md'}")
         if not args.list_only:
-            source_name = "sources-readable" if (out_dir / "sources-readable").is_dir() else "sources"
-            print(f"源码：{out_dir / source_name}")
+            if project_result:
+                print(f"源码：{project_result['source_root']}")
+            else:
+                source_name = "sources-readable" if (out_dir / "sources-readable").is_dir() else "sources"
+                print(f"源码：{out_dir / source_name}")
         if readable_report:
             stats = readable_report["stats"]
+            readable_root = project_result["source_root"] if project_result else out_dir / "sources-readable"
             print(
-                f"可读源码：{out_dir / 'sources-readable'}"
+                f"可读源码：{readable_root}"
                 f"（改名 {stats['renamed']} 处，回滚 {stats['reverted']} 个文件）"
             )
             if args.llm_export:
                 print(f"LLM 请求包：{Path(args.llm_export).expanduser()}")
+        if simplify_report:
+            suffix = "（dry-run，未写入）" if simplify_report.get("dry_run") else ""
+            print(
+                f"标签块简化：改写 {simplify_report['rewritten']} 处，"
+                f"跳过 {simplify_report['skipped']} 处{suffix}"
+            )
         if project_result:
             print(
                 f"Maven 工程：{project_result['pom']}"
                 f"（依赖 {project_result['dependency_count']} 个，资源 {project_result['resource_count']} 个，"
                 f"Lombok 清理 {project_result['lombok_stripped']} 个文件）"
             )
+            repo = project_result["repo"]
+            if repo["external"]:
+                print(
+                    f"依赖仓库：{repo['path']}"
+                    f"（新增 {repo['added']} 个，复用 {repo['reused']} 个）"
+                )
         elif args.with_deps:
             print(f"依赖清单：{out_dir / 'dependencies.json'}")
         for item in decompiled_deps:

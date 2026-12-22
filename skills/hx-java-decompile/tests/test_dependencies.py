@@ -137,28 +137,104 @@ class ProjectTest(unittest.TestCase):
             self.assertIn("<artifactId>demo-lib</artifactId>", pom)
             self.assertIn("<groupId>com.demo</groupId>", pom)
             self.assertIn("<maven.compiler.release>17</maven.compiler.release>", pom)
-            self.assertIn("<sourceDirectory>sources</sourceDirectory>", pom)
-            self.assertIn("<directory>resources</directory>", pom)
-            self.assertIn("file://${project.basedir}/local-repo", pom)
+            self.assertNotIn("<sourceDirectory>", pom)
+            self.assertNotIn("<directory>resources</directory>", pom)
+            self.assertIn("file://${project.basedir}/../repo", pom)
+            self.assertEqual(result["source_root"], out / "src" / "main" / "java")
 
-            build_source = (sources / "Demo.java").read_text(encoding="utf-8")
+            build_source = (out / "src" / "main" / "java" / "Demo.java").read_text(encoding="utf-8")
             self.assertNotIn("import lombok.Generated;", build_source)
             self.assertNotIn("@Generated", build_source)
             self.assertEqual(result["lombok_stripped"], 1)
             self.assertFalse((out / "project").exists())
 
-            repo_jar = out / "local-repo" / "com" / "demo" / "demo-lib" / "1.0" / "demo-lib-1.0.jar"
+            repo_jar = root / "repo" / "com" / "demo" / "demo-lib" / "1.0" / "demo-lib-1.0.jar"
             self.assertTrue(repo_jar.is_file())
+            self.assertFalse((out / "local-repo").exists())
             repo_pom = repo_jar.with_suffix(".pom")
             self.assertTrue(repo_pom.is_file())
             self.assertIn("<artifactId>demo-lib</artifactId>", repo_pom.read_text(encoding="utf-8"))
 
-            self.assertTrue((out / "resources" / "application.yml").is_file())
-            self.assertFalse((out / "resources" / "com" / "demo" / "App.class").exists())
+            self.assertTrue((out / "src" / "main" / "resources" / "application.yml").is_file())
+            self.assertFalse(
+                (out / "src" / "main" / "resources" / "com" / "demo" / "App.class").exists()
+            )
             self.assertEqual(result["dependency_count"], 1)
             self.assertEqual(result["resource_count"], 1)
             script = (out / "install-to-m2.sh").read_text(encoding="utf-8")
             self.assertIn("mvn install:install-file", script)
+
+    def test_shared_repo_reuses_existing_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared = root / "shared-repo"
+            dependency_jar = make_jar(
+                root / "demo-lib-1.0.jar",
+                {
+                    "META-INF/maven/com.demo/demo-lib/pom.properties": (
+                        b"groupId=com.demo\nartifactId=demo-lib\nversion=1.0\n"
+                    )
+                },
+            )
+            dependency = decompile.read_dependency_info(dependency_jar)
+            results = []
+            for name in ("first", "second"):
+                out = root / name
+                sources = out / "sources"
+                sources.mkdir(parents=True)
+                (sources / "Demo.java").write_text("class Demo {}\n", encoding="utf-8")
+                results.append(
+                    decompile.generate_project(
+                        out, None, [dependency], sources, name, repo_dir=shared
+                    )
+                )
+
+            first, second = results
+            self.assertTrue(first["repo"]["external"])
+            self.assertEqual(first["repo"]["added"], 1)
+            self.assertEqual(first["repo"]["reused"], 0)
+            self.assertEqual(second["repo"]["added"], 0)
+            self.assertEqual(second["repo"]["reused"], 1)
+            self.assertFalse((root / "second" / "local-repo").exists())
+            self.assertTrue(
+                (shared / "com" / "demo" / "demo-lib" / "1.0" / "demo-lib-1.0.jar").is_file()
+            )
+            pom = (root / "second" / "pom.xml").read_text(encoding="utf-8")
+            self.assertIn(shared.resolve().as_uri(), pom)
+            script = (root / "second" / "install-to-m2.sh").read_text(encoding="utf-8")
+            self.assertIn(str(shared.resolve()), script)
+
+    def test_default_repo_is_shared_and_relative(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dependency_jar = make_jar(
+                root / "demo-lib-1.0.jar",
+                {
+                    "META-INF/maven/com.demo/demo-lib/pom.properties": (
+                        b"groupId=com.demo\nartifactId=demo-lib\nversion=1.0\n"
+                    )
+                },
+            )
+            dependency = decompile.read_dependency_info(dependency_jar)
+            results = []
+            for name in ("alpha", "beta"):
+                out = root / name
+                sources = out / "sources"
+                sources.mkdir(parents=True)
+                (sources / "Demo.java").write_text("class Demo {}\n", encoding="utf-8")
+                results.append(
+                    decompile.generate_project(out, None, [dependency], sources, name)
+                )
+
+            first, second = results
+            self.assertEqual(first["repo"]["path"], str((root / "repo").resolve()))
+            self.assertIn("file://${project.basedir}/../repo", first["repo"]["url"])
+            self.assertEqual(first["repo"]["added"], 1)
+            self.assertEqual(second["repo"]["added"], 0)
+            self.assertEqual(second["repo"]["reused"], 1)
+            self.assertFalse((root / "beta" / "local-repo").exists())
+            script = (root / "beta" / "install-to-m2.sh").read_text(encoding="utf-8")
+            self.assertIn("../repo/com/demo", script)
 
     def test_duplicate_coordinates_are_merged(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
